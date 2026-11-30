@@ -1,4 +1,49 @@
-# Godot 4+ specific ignores
-.godot/
+# Dependencies
+node_modules/
 
-**/bin/
+# Build outputs
+build/
+dist/
+coverage/
+server.js
+
+# Environment files (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Local TypeBubbleX runtime data, SQLite databases, backups, and user projects
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Downloaded AI model weights and partial downloads (never commit weights to Git)
+data/models/
+*.onnx
+*.onnx.data
+*.part
+*.tmp
+*.safetensors
+*.pt
+*.pth
+
+# Logs and caches
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.vite/
+.cache/
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,6 @@
+{
+  "name": "TypeBubbleX",
+  "description": "Professional manga, manhwa, manhua, and comic scanlation and typesetting workstation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

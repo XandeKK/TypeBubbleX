@@ -1,0 +1,61 @@
+{
+  "name": "typebubblex",
+  "private": true,
+  "version": "0.7.0",
+  "description": "Local-first manga, manhwa, manhua, and webtoon scanlation, image cleaning, OCR, and PixiJS typesetting workstation.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "tsx server.ts",
+    "dev:cuda": "node scripts/run-with-cuda.mjs --dev",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server.ts",
+    "start:cuda": "node scripts/run-with-cuda.mjs --start",
+    "gpu:check": "node scripts/run-with-cuda.mjs --check",
+    "preview": "vite preview",
+    "db:migrate": "tsx server/scripts/migrate.ts",
+    "db:backup": "tsx server/scripts/backup.ts",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/archiver": "^8.0.0",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/cors": "^2.8.19",
+    "@types/multer": "^2.3.0",
+    "@types/yauzl": "^3.4.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "archiver": "^8.0.0",
+    "better-sqlite3": "^13.2.0",
+    "cors": "^2.8.6",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "jszip": "^3.10.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "multer": "^2.5.0",
+    "onnxruntime-node": "^1.31.1",
+    "pixi.js": "^8.23.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "sharp": "^0.35.5",
+    "vite": "^8.3.0",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
+}

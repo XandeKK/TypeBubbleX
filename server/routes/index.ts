@@ -1,0 +1,34 @@
+import { Router } from 'express';
+import { notFoundHandler } from '../middleware/errorHandler.ts';
+import { assetRouter } from './assetRoutes.ts';
+import { chapterRouter } from './chapterRoutes.ts';
+import { characterRouter } from './characterRoutes.ts';
+import { cleaningRouter } from './cleaningRoutes.ts';
+import { dashboardRouter } from './dashboardRoutes.ts';
+import { fontRouter } from './fontRoutes.ts';
+import { glossaryRouter } from './glossaryRoutes.ts';
+import { healthRouter } from './healthRoutes.ts';
+import { locationRouter } from './locationRoutes.ts';
+import { modelRouter } from './modelRoutes.ts';
+import { phase5AiRouter } from './phase5Routes.ts';
+import { projectRouter } from './projectRoutes.ts';
+import { settingsRouter } from './settingsRoutes.ts';
+import { storageRouter } from './storageRoutes.ts';
+
+export const apiRouter = Router();
+
+apiRouter.use(healthRouter);
+apiRouter.use('/dashboard', dashboardRouter);
+apiRouter.use('/assets', assetRouter);
+apiRouter.use('/fonts', fontRouter);
+apiRouter.use('/projects', projectRouter);
+apiRouter.use('/projects/:projectId/chapters', chapterRouter);
+apiRouter.use('/projects/:projectId/characters', characterRouter);
+apiRouter.use('/projects/:projectId/locations', locationRouter);
+apiRouter.use('/projects/:projectId/glossary', glossaryRouter);
+apiRouter.use('/ai', phase5AiRouter);
+apiRouter.use('/cleaning', cleaningRouter);
+apiRouter.use('/models', modelRouter);
+apiRouter.use('/storage', storageRouter);
+apiRouter.use('/settings', settingsRouter);
+apiRouter.use(notFoundHandler);
