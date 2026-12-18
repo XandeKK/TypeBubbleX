@@ -72,6 +72,13 @@ import { PageNavigator } from '../ui/PageNavigator.tsx';
 import { ResizableSplitPane } from '../ui/ResizableSplitPane.tsx';
 import { HighlightedSourceText } from './HighlightedSourceText.tsx';
 import { RegionDetectionCanvas, type RegionCanvasTool } from './RegionDetectionCanvas.tsx';
+import {
+  ToolbarDivider,
+  WorkspacePanelTabs,
+  WorkspaceStatusBar,
+  WorkspaceToolbar,
+  type WorkspaceSaveStatus,
+} from '../chapters/workspace/ChapterWorkspacePrimitives.tsx';
 
 interface Phase5TranslationWorkspaceProps {
   project: ProjectDetail;
@@ -83,6 +90,7 @@ interface Phase5TranslationWorkspaceProps {
   locations: LocationEntity[];
   glossary: GlossaryEntryEntity[];
   legacyTranslations: TranslationEntity[];
+  onSaveStatusChange?: (status: WorkspaceSaveStatus | null) => void;
   onOpenProjectTab?: (tab: 'characters' | 'locations' | 'glossary') => void;
   onOpenAiSettings?: () => void;
   onOpenImageEditor?: () => void;
@@ -101,6 +109,7 @@ export function Phase5TranslationWorkspace({
   locations,
   glossary,
   legacyTranslations,
+  onSaveStatusChange,
   onOpenProjectTab,
   onOpenAiSettings,
   onOpenImageEditor,
@@ -981,182 +990,199 @@ export function Phase5TranslationWorkspace({
     );
   }, [locations, contextSearch]);
 
-  const pageSelectorStrip = (
-    <div className="flex items-center justify-between gap-2 border-b border-[#222A36] bg-[#0B0D11] px-3 py-1.5">
-      <PageNavigator
-        pages={pages}
-        selectedPageId={selectedPage?.id ?? null}
-        onSelectPage={handleSelectPageSafe}
-      />
-      {selectedPage && (selectedPage.width ?? 0) > 0 && (selectedPage.height ?? 0) > 0 ? (
-        <span className="font-mono-tabular text-[11px] text-[#9AA5B4] whitespace-nowrap">
-          {selectedPage.width}×{selectedPage.height} px
-        </span>
-      ) : null}
-    </div>
-  );
+  const activeAutosaveStatus = activeRegionId ? autosaveStateByRegion[activeRegionId] : undefined;
+
+  useEffect(() => {
+    if (!onSaveStatusChange) return;
+    if (syncingEditor) {
+      onSaveStatusChange({ tone: 'saving', label: 'Syncing to editor...' });
+    } else if (savingSource || activeAutosaveStatus?.status === 'saving') {
+      onSaveStatusChange({ tone: 'saving', label: 'Saving...' });
+    } else if (activeAutosaveStatus?.status === 'error') {
+      onSaveStatusChange({ tone: 'error', label: 'Save failed' });
+    } else if (activeAutosaveStatus?.status === 'dirty') {
+      onSaveStatusChange({ tone: 'dirty', label: 'Unsaved edits' });
+    } else if (activeAutosaveStatus?.status === 'saved') {
+      onSaveStatusChange({ tone: 'saved', label: 'Saved' });
+    } else {
+      onSaveStatusChange(null);
+    }
+  }, [syncingEditor, savingSource, activeAutosaveStatus?.status, onSaveStatusChange]);
 
   return (
-    <div className="space-y-3">
-      {/* Top Action & Provider Readiness Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#222A36] bg-[#12161D] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => void handleDetectBubbles(false)}
-            disabled={!pageId || detectingBubbles || hasRunningJob}
-            title={
-              bubblesState?.model_reason ??
-              'Detect speech bubbles (Class 2) with segmentation masks using Koharu RF-DETR Seg 2XL'
-            }
-          >
-            {detectingBubbles ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <MessageSquare className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {detectingBubbles
-                ? 'Detecting Bubbles...'
-                : bubblesState?.cache_valid
-                  ? `Bubbles (${bubblesState.bubbles.length})`
-                  : 'Detect Bubbles (RF-DETR)'}
-            </span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void handleStartDetection()}
-            disabled={!pageId || hasRunningJob || detectingBubbles}
-            title={
-              providersStatus?.detection.reason ??
-              'Detect speech bubble bounding boxes (Class 2) and standalone text regions via RF-DETR Seg 2XL'
-            }
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>Detect Text Regions</span>
-          </Button>
-
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#9AA5B4]">
-            <input
-              type="checkbox"
-              checked={replaceAiOnDetect}
-              onChange={(e) => setReplaceAiOnDetect(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#3B82F6]"
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
+      {/* Unified Contextual Action & Provider Readiness Toolbar */}
+      <WorkspaceToolbar
+        left={
+          <>
+            <PageNavigator
+              pages={pages}
+              selectedPageId={selectedPage?.id ?? null}
+              onSelectPage={handleSelectPageSafe}
+              compact
             />
-            <span>Replace AI boxes</span>
-          </label>
 
-          <Button
-            variant={canvasTool === 'draw' ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => setCanvasTool((t) => (t === 'draw' ? 'select' : 'draw'))}
-            disabled={!pageId}
-          >
-            <SquareDashedMousePointer className="h-3.5 w-3.5" />
-            <span>{canvasTool === 'draw' ? 'Drawing Region...' : 'New Manual Region'}</span>
-          </Button>
+            <ToolbarDivider />
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() =>
-              void handleStartOcr(selectedRegionIds.length > 0 ? selectedRegionIds : undefined)
-            }
-            disabled={!pageId || regions.length === 0 || hasRunningJob}
-          >
-            <ScanText className="h-3.5 w-3.5" />
-            <span>
-              {selectedRegionIds.length > 0
-                ? `Run OCR (${selectedRegionIds.length} selected)`
-                : 'Run OCR (All Regions)'}
-            </span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void handleSuggestOrder()}
-            disabled={!pageId || regions.length < 2}
-          >
-            <ListOrdered className="h-3.5 w-3.5" />
-            <span>Suggest Order</span>
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {providersStatus ? (
-            <button
-              type="button"
-              onClick={onOpenAiSettings}
-              className="inline-flex items-center gap-1.5 rounded border border-[#2B3544] bg-[#0B0D11] px-2 py-1 text-[11px] text-[#9AA5B4] hover:border-[#3B82F6] hover:text-[#E6EDF3]"
-              title="Open Settings & Model Manager to install Koharu RF-DETR Seg 2XL or OCR models"
+            <Button
+              variant="primary"
+              size="xs"
+              onClick={() => void handleDetectBubbles(false)}
+              disabled={!pageId || detectingBubbles || hasRunningJob}
+              title={
+                bubblesState?.model_reason ??
+                'Detect speech bubbles (Class 2) with segmentation masks using Koharu RF-DETR Seg 2XL'
+              }
             >
-              <Settings className="h-3 w-3" />
+              {detectingBubbles ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5" />
+              )}
               <span>
-                RF-DETR:{' '}
-                <strong
-                  className={
-                    bubblesState?.model_installed ?? providersStatus.detection.available
-                      ? 'text-[#4ADE80]'
-                      : 'text-[#FBBF24]'
-                  }
-                >
-                  {(bubblesState?.model_installed ?? providersStatus.detection.available)
-                    ? 'Ready'
-                    : 'Not Installed'}
-                </strong>
+                {detectingBubbles
+                  ? 'Detecting...'
+                  : bubblesState?.cache_valid
+                    ? `Bubbles (${bubblesState.bubbles.length})`
+                    : 'Detect Bubbles'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                OCR:{' '}
-                <strong
-                  className={providersStatus.ocr.available ? 'text-[#4ADE80]' : 'text-[#FBBF24]'}
-                >
-                  {providersStatus.ocr.available ? 'Ready' : 'No Weights'}
-                </strong>
-              </span>
-            </button>
-          ) : null}
-
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void handleSyncToEditor()}
-            disabled={!pageId || translatedCount === 0 || syncingEditor}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>
-              {syncingEditor
-                ? 'Syncing...'
-                : `Sync to Editor (${translatedCount})`}
-            </span>
-          </Button>
-
-          {lastSyncResult && onOpenImageEditor ? (
-            <Button variant="primary" size="sm" onClick={onOpenImageEditor}>
-              <span>Open Image Editor</span>
             </Button>
-          ) : null}
-        </div>
-      </div>
+
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => void handleStartDetection()}
+              disabled={!pageId || hasRunningJob || detectingBubbles}
+              title={
+                providersStatus?.detection.reason ??
+                'Detect speech bubble bounding boxes (Class 2) and standalone text regions via RF-DETR Seg 2XL'
+              }
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>Detect Text</span>
+            </Button>
+
+            <label className="inline-flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#8B97A8] whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={replaceAiOnDetect}
+                onChange={(e) => setReplaceAiOnDetect(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#3B82F6]"
+              />
+              <span>Replace AI</span>
+            </label>
+
+            <Button
+              variant={canvasTool === 'draw' ? 'primary' : 'secondary'}
+              size="xs"
+              onClick={() => setCanvasTool((t) => (t === 'draw' ? 'select' : 'draw'))}
+              disabled={!pageId}
+            >
+              <SquareDashedMousePointer className="h-3.5 w-3.5" />
+              <span>{canvasTool === 'draw' ? 'Drawing...' : 'Manual Region'}</span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() =>
+                void handleStartOcr(selectedRegionIds.length > 0 ? selectedRegionIds : undefined)
+              }
+              disabled={!pageId || regions.length === 0 || hasRunningJob}
+            >
+              <ScanText className="h-3.5 w-3.5" />
+              <span>
+                {selectedRegionIds.length > 0
+                  ? `Run OCR (${selectedRegionIds.length})`
+                  : 'Run OCR'}
+              </span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => void handleSuggestOrder()}
+              disabled={!pageId || regions.length < 2}
+            >
+              <ListOrdered className="h-3.5 w-3.5" />
+              <span>Order</span>
+            </Button>
+          </>
+        }
+        right={
+          <>
+            {providersStatus ? (
+              <button
+                type="button"
+                onClick={onOpenAiSettings}
+                className="inline-flex h-7 items-center gap-1.5 rounded border border-[#222A36] bg-[#0B0E14] px-2 text-[11px] text-[#8B97A8] transition-colors hover:border-[#323E52] hover:text-[#E6EDF3]"
+                title="Open Settings & Model Manager to install Koharu RF-DETR Seg 2XL or OCR models"
+              >
+                <Settings className="h-3 w-3 shrink-0" />
+                <span>
+                  RF-DETR:{' '}
+                  <strong
+                    className={
+                      bubblesState?.model_installed ?? providersStatus.detection.available
+                        ? 'text-[#4ADE80]'
+                        : 'text-[#FBBF24]'
+                    }
+                  >
+                    {(bubblesState?.model_installed ?? providersStatus.detection.available)
+                      ? 'Ready'
+                      : 'Missing'}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  OCR:{' '}
+                  <strong
+                    className={providersStatus.ocr.available ? 'text-[#4ADE80]' : 'text-[#FBBF24]'}
+                  >
+                    {providersStatus.ocr.available ? 'Ready' : 'No Weights'}
+                  </strong>
+                </span>
+              </button>
+            ) : null}
+
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => void handleSyncToEditor()}
+              disabled={!pageId || translatedCount === 0 || syncingEditor}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>
+                {syncingEditor ? 'Syncing...' : `Sync to Editor (${translatedCount})`}
+              </span>
+            </Button>
+
+            {lastSyncResult && onOpenImageEditor ? (
+              <Button variant="primary" size="xs" onClick={onOpenImageEditor}>
+                <span>Open Editor</span>
+              </Button>
+            ) : null}
+          </>
+        }
+      />
 
       {/* Live Job Progress Banner */}
-      {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running' || activeJob.status === 'failed') ? (
+      {activeJob &&
+      (activeJob.status === 'queued' ||
+        activeJob.status === 'running' ||
+        activeJob.status === 'failed') ? (
         <div
-          className={`flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-1.5 text-xs ${
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-3.5 py-1.5 text-xs ${
             activeJob.status === 'failed'
-              ? 'border-[#DC2626]/40 bg-[#DC2626]/10 text-[#FCA5A5]'
-              : 'border-[#3B82F6]/40 bg-[#3B82F6]/10 text-[#BFDBFE]'
+              ? 'border-[#DC2626]/35 bg-[#DC2626]/10 text-[#FCA5A5]'
+              : 'border-[#3B82F6]/35 bg-[#3B82F6]/10 text-[#BFDBFE]'
           }`}
         >
           <div className="flex items-center gap-2">
             {activeJob.status === 'failed' ? (
-              <XCircle className="h-4 w-4 shrink-0" />
+              <XCircle className="h-3.5 w-3.5 shrink-0" />
             ) : (
-              <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
             )}
             <div>
               <span className="font-medium">{activeJob.stage}</span>
@@ -1172,9 +1198,10 @@ export function Phase5TranslationWorkspace({
             {activeJob.status === 'queued' || activeJob.status === 'running' ? (
               <Button
                 variant="secondary"
-                size="sm"
+                size="xs"
                 onClick={() =>
-                  pageId && void dataService.phase5.cancelJob(project.id, chapterId, pageId, activeJob.id)
+                  pageId &&
+                  void dataService.phase5.cancelJob(project.id, chapterId, pageId, activeJob.id)
                 }
               >
                 Cancel
@@ -1182,7 +1209,7 @@ export function Phase5TranslationWorkspace({
             ) : (
               <Button
                 variant="secondary"
-                size="sm"
+                size="xs"
                 onClick={() =>
                   pageId &&
                   void dataService.phase5
@@ -1199,16 +1226,16 @@ export function Phase5TranslationWorkspace({
       ) : null}
 
       {bubblesState && !bubblesState.model_installed ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-1.5 text-xs text-[#FDE68A]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3.5 py-1.5 text-xs text-[#FDE68A]">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-[#FBBF24]" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
             <span>
               <strong>Koharu RF-DETR Seg 2XL</strong> is not installed. Bubble detection requires
               this model (no YOLO fallback or automatic download). Install it via Model Manager.
             </span>
           </div>
           {onOpenAiSettings ? (
-            <Button variant="secondary" size="sm" onClick={onOpenAiSettings}>
+            <Button variant="secondary" size="xs" onClick={onOpenAiSettings}>
               <Settings className="h-3.5 w-3.5" />
               <span>Open Model Manager</span>
             </Button>
@@ -1217,18 +1244,18 @@ export function Phase5TranslationWorkspace({
       ) : null}
 
       {providersStatus && providersStatus.detection.providerId !== 'rfdetr_seg_2xl' ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[#3B82F6]/35 bg-[#3B82F6]/10 px-3 py-1.5 text-xs text-[#BFDBFE]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#3B82F6]/30 bg-[#3B82F6]/10 px-3.5 py-1.5 text-xs text-[#BFDBFE]">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
             <span>
-              Active detector (<strong>{providersStatus.detection.label}</strong>) does not
-              provide RF-DETR Class-2 speech bubble bounding boxes; using its native detection
-              bounds. Switch to <strong>Koharu RF-DETR Seg 2XL</strong> in AI Settings for full
+              Active detector (<strong>{providersStatus.detection.label}</strong>) does not provide
+              RF-DETR Class-2 speech bubble bounding boxes; using its native detection bounds.
+              Switch to <strong>Koharu RF-DETR Seg 2XL</strong> in AI Settings for full
               bubble-bounded Translation regions.
             </span>
           </div>
           {onOpenAiSettings ? (
-            <Button variant="secondary" size="sm" onClick={onOpenAiSettings}>
+            <Button variant="secondary" size="xs" onClick={onOpenAiSettings}>
               <Settings className="h-3.5 w-3.5" />
               <span>AI Settings</span>
             </Button>
@@ -1236,11 +1263,7 @@ export function Phase5TranslationWorkspace({
         </div>
       ) : null}
 
-      <NoticeBanner
-        variant="error"
-        message={error}
-        onDismiss={() => setError(null)}
-      />
+      <NoticeBanner variant="error" message={error} onDismiss={() => setError(null)} />
       <NoticeBanner message={notice} onDismiss={clearNotice} />
 
       <ResizableSplitPane
@@ -1248,13 +1271,13 @@ export function Phase5TranslationWorkspace({
         minLeftPercent={28}
         maxLeftPercent={72}
         scrollPanes={false}
-        className="h-[600px]"
+        seamless
+        className="flex-1 min-h-0"
         left={
-          <div className="flex h-full min-h-0 flex-col overflow-hidden">
-            {pageSelectorStrip}
+          <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#090B0F]">
             <div className="flex-1 min-h-0 overflow-hidden">
               <RegionDetectionCanvas
-                key={`canvas-${historyRevision >= 0 ? pageId ?? 'none' : 'none'}`}
+                key={`canvas-${historyRevision >= 0 ? (pageId ?? 'none') : 'none'}`}
                 imageUrl={activeOriginalUrl}
                 pageNumber={selectedPage?.page_number}
                 pageWidth={selectedPage?.width}
@@ -1287,81 +1310,46 @@ export function Phase5TranslationWorkspace({
         }
         right={
           <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#12161D]">
-            {/* Sticky Right-Pane Tab Bar & Persistent Region Stepper */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#0E1218] px-3 pt-1.5">
-              <div className="flex items-center gap-1" role="tablist" aria-label="Translation workspace tabs">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightPaneTab === 'translate'}
-                  onClick={() => setRightPaneTab('translate')}
-                  className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    rightPaneTab === 'translate'
-                      ? 'border-[#3B82F6] bg-[#12161D] text-[#E6EDF3]'
-                      : 'border-transparent text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  Translate
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightPaneTab === 'regions'}
-                  onClick={() => setRightPaneTab('regions')}
-                  className={`inline-flex items-center gap-1.5 rounded-t border-b-2 px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    rightPaneTab === 'regions'
-                      ? 'border-[#3B82F6] bg-[#12161D] text-[#E6EDF3]'
-                      : 'border-transparent text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  <span>Regions &amp; OCR</span>
-                  <span className="font-mono-tabular text-[11px] text-[#6C7787]">
-                    ({regions.length})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightPaneTab === 'reference'}
-                  onClick={() => setRightPaneTab('reference')}
-                  className={`rounded-t border-b-2 px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    rightPaneTab === 'reference'
-                      ? 'border-[#3B82F6] bg-[#12161D] text-[#E6EDF3]'
-                      : 'border-transparent text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  Reference
-                </button>
-              </div>
-
-              {regions.length > 0 ? (
-                <div className="flex items-center gap-1 pb-1.5">
-                  <button
-                    type="button"
-                    disabled={activeRegionIndex <= 0}
-                    onClick={() => switchActiveRegion(regions[activeRegionIndex - 1].id)}
-                    title="Previous region"
-                    className="inline-flex h-6 items-center gap-0.5 rounded border border-[#2B3544] bg-[#12161D] px-1.5 text-[11px] text-[#E6EDF3] hover:bg-[#1D2430] disabled:opacity-35"
-                  >
-                    <ChevronLeft className="h-3 w-3" />
-                    <span>Prev</span>
-                  </button>
-                  <span className="px-1 font-mono-tabular text-[11px] text-[#9AA5B4]">
-                    {activeRegion ? `#${activeRegion.reading_order}` : '—'}/{regions.length}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={activeRegionIndex < 0 || activeRegionIndex >= regions.length - 1}
-                    onClick={() => switchActiveRegion(regions[activeRegionIndex + 1].id)}
-                    title="Next region"
-                    className="inline-flex h-6 items-center gap-0.5 rounded border border-[#2B3544] bg-[#12161D] px-1.5 text-[11px] text-[#E6EDF3] hover:bg-[#1D2430] disabled:opacity-35"
-                  >
-                    <span>Next</span>
-                    <ChevronRight className="h-3 w-3" />
-                  </button>
-                </div>
-              ) : null}
-            </div>
+            {/* Unified Right-Pane Tab Bar & Persistent Region Stepper */}
+            <WorkspacePanelTabs<TranslationRightTab>
+              ariaLabel="Translation workspace tabs"
+              value={rightPaneTab}
+              onChange={setRightPaneTab}
+              tabs={[
+                { id: 'translate', label: 'Translate' },
+                { id: 'regions', label: 'Regions & OCR', count: regions.length },
+                { id: 'reference', label: 'Reference' },
+              ]}
+              rightSlot={
+                regions.length > 0 ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={activeRegionIndex <= 0}
+                      onClick={() => switchActiveRegion(regions[activeRegionIndex - 1].id)}
+                      title="Previous region"
+                      className="inline-flex h-6 items-center gap-0.5 rounded border border-[#222A36] bg-[#12161D] px-1.5 text-[11px] text-[#E6EDF3] hover:bg-[#1A212D] disabled:opacity-35"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                      <span>Prev</span>
+                    </button>
+                    <span className="px-1 font-mono-tabular text-[11px] text-[#8B97A8]">
+                      {activeRegion ? `#${activeRegion.reading_order}` : '—'}/{regions.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeRegionIndex < 0 || activeRegionIndex >= regions.length - 1}
+                      onClick={() => switchActiveRegion(regions[activeRegionIndex + 1].id)}
+                      title="Next region"
+                      className="inline-flex h-6 items-center gap-0.5 rounded border border-[#222A36] bg-[#12161D] px-1.5 text-[11px] text-[#E6EDF3] hover:bg-[#1A212D] disabled:opacity-35"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : undefined
+              }
+            />
 
             {/* TAB 1: Primary Manual Translation Workspace */}
             {rightPaneTab === 'translate' ? (
@@ -2420,6 +2408,33 @@ export function Phase5TranslationWorkspace({
               </div>
             )}
           </div>
+        }
+      />
+
+      <WorkspaceStatusBar
+        left={
+          <>
+            {selectedPage && (selectedPage.width ?? 0) > 0 && (selectedPage.height ?? 0) > 0 ? (
+              <>
+                <span className="font-mono-tabular text-[#C9D3DF]">
+                  {selectedPage.width} × {selectedPage.height}px
+                </span>
+                <span className="text-[#2D3748]">·</span>
+              </>
+            ) : null}
+            <span className="font-mono-tabular">
+              {regions.length} {regions.length === 1 ? 'region' : 'regions'}
+            </span>
+            <span className="text-[#2D3748]">·</span>
+            <span className="font-mono-tabular text-[#86EFAC]">
+              {translatedCount}/{regions.length} translated
+            </span>
+          </>
+        }
+        right={
+          <span className="hidden md:inline text-[#6C7787]">
+            Scroll zoom · Space+Drag pan · Click region to translate · Ctrl+Z/Shift+Z undo/redo
+          </span>
         }
       />
     </div>

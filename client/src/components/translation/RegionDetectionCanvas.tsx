@@ -689,44 +689,44 @@ export function RegionDetectionCanvas({
         : 'grab';
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#222A36] px-3 py-1.5 text-xs text-[#9AA5B4]">
+    <div className="flex h-full flex-col bg-[#090B0F]">
+      <div className="flex min-h-[36px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#1E2532] bg-[#10141B] px-3 py-1 text-xs text-[#8B97A8]">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => onChangeTool('select')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
               tool === 'select'
-                ? 'bg-[#3B82F6] text-white'
-                : 'bg-[#171C25] text-[#9AA5B4] hover:text-[#E6EDF3]'
+                ? 'border-[#3B82F6]/60 bg-[#3B82F6]/20 text-[#93C5FD]'
+                : 'border-transparent text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]'
             }`}
           >
-            <MousePointer className="h-3 w-3" />
+            <MousePointer className="h-3.5 w-3.5" />
             <span>Select / Edit</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTool('draw')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
               tool === 'draw'
-                ? 'bg-[#3B82F6] text-white'
-                : 'bg-[#171C25] text-[#9AA5B4] hover:text-[#E6EDF3]'
+                ? 'border-[#3B82F6]/60 bg-[#3B82F6]/20 text-[#93C5FD]'
+                : 'border-transparent text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]'
             }`}
           >
-            <SquareDashedMousePointer className="h-3 w-3" />
+            <SquareDashedMousePointer className="h-3.5 w-3.5" />
             <span>Draw Region</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTool('pan')}
             title="Pan canvas (or hold Space / drag background / middle-mouse drag)"
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
               tool === 'pan' || spacePressed
-                ? 'bg-[#3B82F6] text-white'
-                : 'bg-[#171C25] text-[#9AA5B4] hover:text-[#E6EDF3]'
+                ? 'border-[#323E52] bg-[#1F2735] text-[#E6EDF3]'
+                : 'border-transparent text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]'
             }`}
           >
-            <Hand className="h-3 w-3" />
+            <Hand className="h-3.5 w-3.5" />
             <span>Pan</span>
           </button>
 

@@ -115,7 +115,7 @@ export function EditorToolbar({
   onToggleOriginalPreview,
 }: EditorToolbarProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#12161D] px-3 py-2">
+    <div className="flex min-h-[42px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#1E2532] bg-[#131821] px-3 py-1.5">
       {/* Left: Page switcher & Import */}
       <div className="flex flex-wrap items-center gap-1.5">
         <button
@@ -124,8 +124,8 @@ export function EditorToolbar({
           title={toolsOpen ? 'Collapse tools panel' : 'Show tools panel'}
           className={`inline-flex h-7 w-7 items-center justify-center rounded border text-xs transition-colors ${
             toolsOpen
-              ? 'border-[#2B3544] bg-[#1D2430] text-[#E6EDF3]'
-              : 'border-transparent text-[#9AA5B4] hover:bg-[#171C25] hover:text-[#E6EDF3]'
+              ? 'border-[#323E52] bg-[#1F2735] text-[#E6EDF3]'
+              : 'border-transparent text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]'
           }`}
         >
           <PanelLeft className="h-3.5 w-3.5" />
@@ -135,11 +135,12 @@ export function EditorToolbar({
           pages={pages}
           selectedPageId={selectedPage?.id ?? null}
           onSelectPage={onSelectPage}
+          compact
         />
 
         <Button
           variant="secondary"
-          size="sm"
+          size="xs"
           onClick={onImportChapterPages}
           title="Import new chapter pages"
         >
@@ -149,7 +150,7 @@ export function EditorToolbar({
 
         <Button
           variant="secondary"
-          size="sm"
+          size="xs"
           onClick={onImportLayerImage}
           title="Import PNG, JPG, JPEG, or WebP image as a layer"
         >
@@ -359,7 +360,7 @@ export function EditorToolbar({
 
         <Button
           variant="secondary"
-          size="sm"
+          size="xs"
           onClick={onSaveDocument}
           disabled={savingDoc}
           title="Save editor layers and properties to SQLite"
@@ -370,7 +371,7 @@ export function EditorToolbar({
 
         <Button
           variant="primary"
-          size="sm"
+          size="xs"
           onClick={onExportEditedPage}
           disabled={exportingEdited || !selectedPage}
           title="Render flattened PixiJS canvas as the chapter page's edited output"
@@ -382,7 +383,7 @@ export function EditorToolbar({
           type="button"
           onClick={onToggleFullscreen}
           title={fullscreen ? 'Exit expanded editor' : 'Expand editor'}
-          className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#2B3544] text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3]"
+          className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#222A36] text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]"
         >
           {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
         </button>
@@ -393,8 +394,8 @@ export function EditorToolbar({
           title={rightPanelOpen ? 'Collapse inspector & layers' : 'Show inspector & layers'}
           className={`inline-flex h-7 w-7 items-center justify-center rounded border text-xs transition-colors ${
             rightPanelOpen
-              ? 'border-[#2B3544] bg-[#1D2430] text-[#E6EDF3]'
-              : 'border-transparent text-[#9AA5B4] hover:bg-[#171C25] hover:text-[#E6EDF3]'
+              ? 'border-[#323E52] bg-[#1F2735] text-[#E6EDF3]'
+              : 'border-transparent text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]'
           }`}
         >
           <PanelRight className="h-3.5 w-3.5" />

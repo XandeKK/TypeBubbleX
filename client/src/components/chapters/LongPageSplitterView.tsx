@@ -10,6 +10,8 @@ import {
   Hand,
   Layers,
   Lock,
+  PanelLeft,
+  PanelRight,
   Plus,
   Redo2,
   RefreshCw,
@@ -55,12 +57,26 @@ import { Button } from '../ui/Button.tsx';
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx';
 import { Modal } from '../ui/Modal.tsx';
 import { NoticeBanner } from '../ui/NoticeBanner.tsx';
+import {
+  ToolbarDivider,
+  ToolbarIconButton,
+  ToolbarSegmentedControl,
+  ToolbarToggleButton,
+  WorkspaceEmptyState,
+  WorkspacePanelHeader,
+  WorkspacePanelTabs,
+  WorkspaceStatusBar,
+  WorkspaceSubToolbar,
+  WorkspaceToolbar,
+  type WorkspaceSaveStatus,
+} from './workspace/ChapterWorkspacePrimitives.tsx';
 
 interface LongPageSplitterViewProps {
   projectId: string;
   chapterId: string;
   pages: PageDetail[];
   initialSelectedPageIds?: string[];
+  onSaveStatusChange?: (status: WorkspaceSaveStatus | null) => void;
   onPagesCreated: (pages: PageDetail[]) => Promise<void> | void;
 }
 
@@ -85,11 +101,15 @@ export function LongPageSplitterView({
   chapterId,
   pages,
   initialSelectedPageIds,
+  onSaveStatusChange,
   onPagesCreated,
 }: LongPageSplitterViewProps) {
   const [splits, setSplits] = useState<LongPageSplitRecord[]>([]);
   const [activeSplit, setActiveSplit] = useState<LongPageSplitRecord | null>(null);
   const [stage, setStage] = useState<'stitch' | 'split'>('stitch');
+  const [stitchInspectorTab, setStitchInspectorTab] = useState<'settings' | 'preview'>('settings');
+  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [loadingList, setLoadingList] = useState(true);
   const [stitching, setStitching] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -819,100 +839,265 @@ export function LongPageSplitterView({
   const stageDisplayHeight = activeSplit ? Math.round(activeSplit.image_height * zoomScale) : 800;
   const stitchSelectedSet = useMemo(() => new Set(stitchPageIds), [stitchPageIds]);
 
+  useEffect(() => {
+    if (!onSaveStatusChange) return;
+    if (stitching) {
+      onSaveStatusChange({ tone: 'saving', label: 'Stitching pages...' });
+    } else if (executing) {
+      onSaveStatusChange({ tone: 'saving', label: 'Generating pages...' });
+    } else if (saving) {
+      onSaveStatusChange({ tone: 'saving', label: 'Saving draft...' });
+    } else {
+      onSaveStatusChange(null);
+    }
+  }, [stitching, executing, saving, onSaveStatusChange]);
+
+  useEffect(() => {
+    if (stitchPreviewReady && stage === 'stitch') {
+      setStitchInspectorTab('preview');
+    }
+  }, [stitchPreviewReady, stage]);
+
   return (
-    <div className="space-y-4">
-      {/* Top Workflow Bar: Stage Switcher & Saved Operations */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#222A36] bg-[#12161D] p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded border border-[#222A36] bg-[#0B0D11] p-0.5">
-            <button
-              type="button"
-              onClick={() => setStage('stitch')}
-              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium ${
-                stage === 'stitch'
-                  ? 'bg-[#1D2430] text-[#E6EDF3]'
-                  : 'text-[#9AA5B4] hover:text-[#E6EDF3]'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span>Stage 1: Select & Stitch Pages</span>
-            </button>
-            <button
-              type="button"
-              disabled={!activeSplit}
-              onClick={() => activeSplit && setStage('split')}
-              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
-                stage === 'split'
-                  ? 'bg-[#1D2430] text-[#E6EDF3]'
-                  : 'text-[#9AA5B4] hover:text-[#E6EDF3]'
-              }`}
-            >
-              <Scissors className="h-3.5 w-3.5" />
-              <span>Stage 2: Split Continuous Image</span>
-            </button>
-          </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
+      {/* Hidden external upload input shared across toolbar & settings */}
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleUploadExternalFallback(file);
+          e.target.value = '';
+        }}
+      />
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setActiveSplit(null);
-              setStitchPreviewReady(false);
-              handleSelectAllStitchPages();
-              setStage('stitch');
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New Stitch & Split</span>
-          </Button>
-        </div>
+      {/* Unified Contextual Toolbar */}
+      <WorkspaceToolbar
+        left={
+          <>
+            {stage === 'split' && activeSplit ? (
+              <ToolbarIconButton
+                active={leftPanelOpen}
+                onClick={() => setLeftPanelOpen((v) => !v)}
+                title={leftPanelOpen ? 'Hide split controls' : 'Show split controls'}
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+              </ToolbarIconButton>
+            ) : null}
 
-        <div className="flex flex-wrap items-center gap-2">
-          {splits.length > 0 ? (
-            <select
-              value={activeSplit?.id ?? ''}
-              onChange={(e) => {
-                const found = splits.find((s) => s.id === e.target.value);
-                if (found) hydrateSplit(found, 'split');
+            <ToolbarSegmentedControl<'stitch' | 'split'>
+              ariaLabel="Stitch and Split stage"
+              value={stage}
+              onChange={(next) => {
+                if (next === 'split' && !activeSplit) return;
+                setStage(next);
               }}
-              aria-label="Saved stitch & split operations"
-              className="h-8 max-w-xs rounded border border-[#2B3544] bg-[#0B0D11] px-2 text-xs text-[#E6EDF3]"
-            >
-              <option value="">
-                {loadingList ? 'Loading operations...' : 'Reopen saved Stitch & Split...'}
-              </option>
-              {splits.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} · {s.image_width}×{s.image_height} ({s.cuts.length + 1} pgs · {s.status})
-                </option>
-              ))}
-            </select>
-          ) : null}
+              options={[
+                {
+                  id: 'stitch',
+                  label: '1. Select & Stitch',
+                  icon: <Layers className="h-3.5 w-3.5" />,
+                },
+                {
+                  id: 'split',
+                  label: '2. Split Image',
+                  icon: <Scissors className="h-3.5 w-3.5" />,
+                  disabled: !activeSplit,
+                },
+              ]}
+            />
 
-          {activeSplit ? (
-            <button
-              type="button"
-              title="Delete saved operation record"
+            <Button
+              variant="ghost"
+              size="xs"
               onClick={() => {
-                void dataService.phase6
-                  .deleteSplit(projectId, chapterId, activeSplit.id)
-                  .then(() => {
-                    const remaining = splits.filter((s) => s.id !== activeSplit.id);
-                    setSplits(remaining);
-                    if (remaining[0]) hydrateSplit(remaining[0], 'split');
-                    else {
-                      setActiveSplit(null);
-                      setStage('stitch');
-                    }
-                  });
+                setActiveSplit(null);
+                setStitchPreviewReady(false);
+                setStitchInspectorTab('settings');
+                handleSelectAllStitchPages();
+                setStage('stitch');
               }}
-              className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#2B3544] text-[#9AA5B4] hover:border-[#DC2626] hover:text-[#FCA5A5]"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
-        </div>
-      </div>
+              <Plus className="h-3.5 w-3.5" />
+              <span>New</span>
+            </Button>
+          </>
+        }
+        center={
+          stage === 'split' && activeSplit ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ToolbarSegmentedControl<'workspace' | 'preview'>
+                ariaLabel="Split workspace view"
+                value={viewTab}
+                onChange={setViewTab}
+                options={[
+                  { id: 'workspace', label: 'Cutting Workspace' },
+                  { id: 'preview', label: `Split Preview (${segments.length})` },
+                ]}
+              />
+
+              {viewTab === 'workspace' ? (
+                <>
+                  <ToolbarDivider />
+                  <ToolbarToggleButton
+                    active={addCutMode}
+                    accent="blue"
+                    onClick={() => {
+                      setAddCutMode((v) => !v);
+                      setPanMode(false);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{addCutMode ? 'Click Image...' : 'Add Cut'}</span>
+                  </ToolbarToggleButton>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      const centerY = Math.round(
+                        (scrollTopPx + viewportHeightPx / 2) / Math.max(0.05, zoomScale)
+                      );
+                      handleAddCutAtY(centerY);
+                    }}
+                  >
+                    <span>+ Center</span>
+                  </Button>
+                  <ToolbarToggleButton
+                    active={panMode}
+                    accent="neutral"
+                    onClick={() => {
+                      setPanMode((v) => !v);
+                      setAddCutMode(false);
+                    }}
+                    title="Drag to Pan"
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    <span>Pan</span>
+                  </ToolbarToggleButton>
+
+                  <ToolbarDivider />
+
+                  <ToolbarIconButton
+                    disabled={historyPast.length === 0}
+                    onClick={handleUndo}
+                    title="Undo (Ctrl+Z)"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </ToolbarIconButton>
+                  <ToolbarIconButton
+                    disabled={historyFuture.length === 0}
+                    onClick={handleRedo}
+                    title="Redo (Ctrl+Y)"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </ToolbarIconButton>
+
+                  <ToolbarDivider />
+
+                  <ToolbarIconButton
+                    title="Zoom Out"
+                    onClick={() =>
+                      setZoomScale((z) => Math.max(0.1, Number((z - 0.1).toFixed(2))))
+                    }
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </ToolbarIconButton>
+                  <span className="w-10 text-center font-mono-tabular text-[11px] text-[#C9D3DF]">
+                    {Math.round(zoomScale * 100)}%
+                  </span>
+                  <ToolbarIconButton
+                    title="Zoom In"
+                    onClick={() =>
+                      setZoomScale((z) => Math.min(3, Number((z + 0.1).toFixed(2))))
+                    }
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </ToolbarIconButton>
+                </>
+              ) : null}
+            </div>
+          ) : undefined
+        }
+        right={
+          <>
+            {splits.length > 0 ? (
+              <select
+                value={activeSplit?.id ?? ''}
+                onChange={(e) => {
+                  const found = splits.find((s) => s.id === e.target.value);
+                  if (found) hydrateSplit(found, 'split');
+                }}
+                aria-label="Saved stitch & split operations"
+                className="h-7 max-w-[200px] rounded border border-[#222A36] bg-[#0B0E14] px-2 text-[11px] text-[#E6EDF3] focus:border-[#3B82F6] focus:outline-none"
+              >
+                <option value="">
+                  {loadingList ? 'Loading operations...' : 'Saved operations...'}
+                </option>
+                {splits.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {s.cuts.length + 1} pgs ({s.status})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {activeSplit ? (
+              <ToolbarIconButton
+                tone="danger"
+                title="Delete saved operation record"
+                onClick={() => {
+                  void dataService.phase6
+                    .deleteSplit(projectId, chapterId, activeSplit.id)
+                    .then(() => {
+                      const remaining = splits.filter((s) => s.id !== activeSplit.id);
+                      setSplits(remaining);
+                      if (remaining[0]) hydrateSplit(remaining[0], 'split');
+                      else {
+                        setActiveSplit(null);
+                        setStage('stitch');
+                      }
+                    });
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </ToolbarIconButton>
+            ) : null}
+
+            {stage === 'stitch' ? (
+              <Button
+                variant="primary"
+                size="xs"
+                disabled={stitching || stitchPageIds.length === 0}
+                onClick={() => void handleStitchPages(true)}
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                <span>{stitching ? 'Stitching...' : 'Stitch & Cut'}</span>
+              </Button>
+            ) : activeSplit ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={saving || executing}
+                  onClick={() => void handleSaveDraft()}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{saving ? 'Saving...' : 'Save Draft'}</span>
+                </Button>
+                <ToolbarIconButton
+                  active={rightPanelOpen}
+                  onClick={() => setRightPanelOpen((v) => !v)}
+                  title={rightPanelOpen ? 'Hide cut inspector' : 'Show cut inspector'}
+                >
+                  <PanelRight className="h-3.5 w-3.5" />
+                </ToolbarIconButton>
+              </>
+            ) : null}
+          </>
+        }
+      />
 
       <NoticeBanner variant="error" message={error} onDismiss={() => setError(null)} />
       <NoticeBanner message={notice} onDismiss={clearNotice} />
@@ -921,39 +1106,19 @@ export function LongPageSplitterView({
           STAGE 1: SOURCE PAGE SELECTION & VERTICAL STITCHING
          ===================================================================== */}
       {stage === 'stitch' ? (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-          {/* Left/Center: Source Chapter Pages & Stitch Order */}
-          <div className="space-y-4 xl:col-span-7">
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-[#E6EDF3]">
-                    1. Select Existing Chapter Pages to Stitch
-                  </h2>
-                  <p className="text-xs text-[#9AA5B4]">
-                    Selected pages are combined vertically into one continuous temporary image without modifying your original pages.
-                  </p>
-                </div>
-                <span className="rounded border border-[#222A36] bg-[#0B0D11] px-2.5 py-1 font-mono-tabular text-xs text-[#60A5FA]">
-                  {stitchEstimate.count} page(s) · Est. {stitchEstimate.width} × {stitchEstimate.height} px
-                </span>
-              </div>
-
-              {pages.length === 0 ? (
-                <div className="rounded border border-[#222A36] bg-[#0B0D11] p-8 text-center text-xs text-[#9AA5B4]">
-                  This chapter has no imported pages yet. Import pages in the{' '}
-                  <strong className="text-[#E6EDF3]">Page Manager</strong> first, or upload a standalone strip below.
-                </div>
-              ) : (
-                <>
-                  {/* Quick Range / All Selectors */}
-                  <div className="flex flex-wrap items-center gap-2 rounded border border-[#222A36] bg-[#0B0D11] p-2.5 text-xs">
-                    <Button variant="secondary" size="sm" onClick={handleSelectAllStitchPages}>
-                      All Pages ({pages.length})
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Center: Source Chapter Pages Selector */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
+            {pages.length > 0 ? (
+              <WorkspaceSubToolbar
+                left={
+                  <>
+                    <Button variant="secondary" size="xs" onClick={handleSelectAllStitchPages}>
+                      All ({pages.length})
                     </Button>
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       onClick={() => {
                         setStitchPageIds([]);
                         setStitchPreviewReady(false);
@@ -961,12 +1126,12 @@ export function LongPageSplitterView({
                     >
                       Clear
                     </Button>
-                    <span className="text-[#6C7787]">|</span>
-                    <span className="text-[#9AA5B4]">Range:</span>
+                    <ToolbarDivider />
+                    <span className="text-[11px] text-[#7B8797]">Range:</span>
                     <select
                       value={rangeStartPageId}
                       onChange={(e) => setRangeStartPageId(e.target.value)}
-                      className="h-7 rounded border border-[#2B3544] bg-[#12161D] px-2 text-xs text-[#E6EDF3]"
+                      className="h-7 rounded border border-[#222A36] bg-[#0B0E14] px-2 text-[11px] text-[#E6EDF3]"
                     >
                       {pages.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -974,11 +1139,11 @@ export function LongPageSplitterView({
                         </option>
                       ))}
                     </select>
-                    <span className="text-[#9AA5B4]">to</span>
+                    <span className="text-[11px] text-[#7B8797]">to</span>
                     <select
                       value={rangeEndPageId}
                       onChange={(e) => setRangeEndPageId(e.target.value)}
-                      className="h-7 rounded border border-[#2B3544] bg-[#12161D] px-2 text-xs text-[#E6EDF3]"
+                      className="h-7 rounded border border-[#222A36] bg-[#0B0E14] px-2 text-[11px] text-[#E6EDF3]"
                     >
                       {pages.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -986,208 +1151,273 @@ export function LongPageSplitterView({
                         </option>
                       ))}
                     </select>
-                    <Button variant="secondary" size="sm" onClick={handleApplyRange}>
-                      Select Range
+                    <Button variant="secondary" size="xs" onClick={handleApplyRange}>
+                      Apply
                     </Button>
-                  </div>
+                  </>
+                }
+                right={
+                  <span className="font-mono-tabular text-[11px] text-[#60A5FA]">
+                    {stitchEstimate.count} selected · Est. {stitchEstimate.width} ×{' '}
+                    {stitchEstimate.height}px
+                  </span>
+                }
+              />
+            ) : null}
 
-                  {/* Chapter Pages Thumbnail Selector */}
-                  <div className="max-h-72 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 rounded border border-[#222A36] bg-[#0B0D11] p-2.5">
-                    {pages.map((page) => {
-                      const isSel = stitchSelectedSet.has(page.id);
-                      const orderIdx = stitchPageIds.indexOf(page.id);
-                      const thumbUrl = dataService.getAssetUrl(
-                        page.original_asset_id ?? page.edited_asset_id
-                      );
-                      return (
-                        <button
-                          key={page.id}
-                          type="button"
-                          onClick={() => toggleStitchPage(page.id)}
-                          className={`group flex flex-col overflow-hidden rounded border text-left transition-colors ${
-                            isSel
-                              ? 'border-[#3B82F6] bg-[#151C28] ring-1 ring-[#3B82F6]/40'
-                              : 'border-[#222A36] bg-[#12161D] opacity-75 hover:opacity-100'
-                          }`}
-                        >
-                          <div className="relative flex h-24 w-full items-center justify-center bg-[#0B0D11]">
-                            {thumbUrl ? (
-                              <img
-                                src={thumbUrl}
-                                alt={`Page ${page.page_number}`}
-                                loading="lazy"
-                                className="h-full w-full object-contain"
-                              />
-                            ) : null}
-                            <span className="absolute left-1.5 top-1.5 rounded bg-[#0B0D11]/90 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#E6EDF3]">
-                              Page {page.page_number}
+            <div className="flex-1 overflow-y-auto p-4">
+              {pages.length === 0 ? (
+                <WorkspaceEmptyState
+                  icon={<Layers className="h-5 w-5" />}
+                  title="No chapter pages imported yet"
+                  description="Import pages in Page Manager first, or load an external vertical strip to split directly."
+                  actions={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => uploadInputRef.current?.click()}
+                      disabled={stitching}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Load External Strip</span>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                  {pages.map((page) => {
+                    const isSel = stitchSelectedSet.has(page.id);
+                    const orderIdx = stitchPageIds.indexOf(page.id);
+                    const thumbUrl = dataService.getAssetUrl(
+                      page.original_asset_id ?? page.edited_asset_id
+                    );
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => toggleStitchPage(page.id)}
+                        className={`group flex flex-col overflow-hidden rounded border text-left transition-colors ${
+                          isSel
+                            ? 'border-[#3B82F6] bg-[#151D2B] ring-1 ring-[#3B82F6]/45'
+                            : 'border-[#1E2532] bg-[#12161D] opacity-80 hover:border-[#323E52] hover:opacity-100'
+                        }`}
+                      >
+                        <div className="relative flex h-36 w-full items-center justify-center bg-[#0B0E14]">
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={`Page ${page.page_number}`}
+                              loading="lazy"
+                              className="h-full w-full object-contain"
+                            />
+                          ) : null}
+                          <span className="absolute left-1.5 top-1.5 rounded bg-[#090B0F]/88 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#E6EDF3]">
+                            #{page.page_number}
+                          </span>
+                          {isSel ? (
+                            <span className="absolute right-1.5 top-1.5 rounded bg-[#3B82F6] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-white">
+                              {orderIdx + 1}
                             </span>
-                            {isSel ? (
-                              <span className="absolute right-1.5 top-1.5 rounded bg-[#3B82F6] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-white">
-                                #{orderIdx + 1}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="px-2 py-1 font-mono-tabular text-[10px] text-[#9AA5B4]">
-                            {page.width ?? '?'} × {page.height ?? '?'} px
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Stitch Order List */}
-                  {stitchPageIds.length > 0 ? (
-                    <div>
-                      <div className="mb-1.5 text-xs font-medium text-[#E6EDF3]">
-                        Stitching Sequence ({stitchPageIds.length} selected · top to bottom)
-                      </div>
-                      <div className="max-h-40 overflow-y-auto rounded border border-[#222A36] bg-[#0B0D11] divide-y divide-[#222A36]">
-                        {stitchPageIds.map((pid, idx) => {
-                          const p = pageMap.get(pid);
-                          if (!p) return null;
-                          return (
-                            <div
-                              key={pid}
-                              className="flex items-center justify-between px-3 py-1.5 text-xs"
-                            >
-                              <span className="font-mono-tabular text-[#E6EDF3]">
-                                {idx + 1}. Page #{p.page_number}{' '}
-                                <span className="text-[#6C7787]">
-                                  ({p.width ?? '?'} × {p.height ?? '?'} px)
-                                </span>
-                              </span>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={idx === 0}
-                                  onClick={() => moveStitchOrder(idx, -1)}
-                                  className="rounded p-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3] disabled:opacity-30"
-                                >
-                                  <ArrowUp className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === stitchPageIds.length - 1}
-                                  onClick={() => moveStitchOrder(idx, 1)}
-                                  className="rounded p-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3] disabled:opacity-30"
-                                >
-                                  <ArrowDown className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                </>
+                          ) : null}
+                        </div>
+                        <div className="border-t border-[#1E2532] px-2 py-1 font-mono-tabular text-[10px] text-[#8B97A8]">
+                          {page.width ?? '?'} × {page.height ?? '?'}px
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
+          </div>
 
-            {/* Stitch Configuration */}
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-4 space-y-3">
-              <h2 className="font-display text-sm font-semibold text-[#E6EDF3]">
-                2. Vertical Stitch Settings
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <label className="mb-1 block text-[#9AA5B4]">Vertical Spacing (px)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={2000}
-                    value={stitchSpacing}
-                    onChange={(e) => {
-                      setStitchSpacing(Math.max(0, Number(e.target.value) || 0));
-                      setStitchPreviewReady(false);
-                    }}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2.5 font-mono-tabular text-xs text-[#E6EDF3]"
-                  />
+          {/* Right Inspector: Stitch Settings, Sequence Order & Continuous Preview */}
+          <aside className="flex w-[360px] shrink-0 flex-col border-l border-[#1E2532] bg-[#12161D]">
+            <WorkspacePanelTabs<'settings' | 'preview'>
+              ariaLabel="Stitch inspector tabs"
+              value={stitchInspectorTab}
+              onChange={setStitchInspectorTab}
+              tabs={[
+                { id: 'settings', label: 'Settings & Order', count: stitchPageIds.length },
+                { id: 'preview', label: 'Stitched Preview' },
+              ]}
+            />
+
+            {stitchInspectorTab === 'settings' ? (
+              <div className="flex-1 overflow-y-auto divide-y divide-[#1E2532]">
+                {/* Vertical Stitch Settings */}
+                <div className="space-y-2.5 p-3 text-xs">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#7B8797]">
+                    Vertical Stitch Settings
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[#8B97A8]">
+                        Vertical Spacing (px)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={2000}
+                        value={stitchSpacing}
+                        onChange={(e) => {
+                          setStitchSpacing(Math.max(0, Number(e.target.value) || 0));
+                          setStitchPreviewReady(false);
+                        }}
+                        className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 font-mono-tabular text-xs text-[#E6EDF3]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[#8B97A8]">Background</label>
+                      <input
+                        type="color"
+                        value={stitchBgColor}
+                        onChange={(e) => {
+                          setStitchBgColor(e.target.value);
+                          setStitchPreviewReady(false);
+                        }}
+                        className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] p-0.5"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#8B97A8]">Width Policy</label>
+                    <select
+                      value={stitchWidthPolicy}
+                      onChange={(e) => {
+                        setStitchWidthPolicy(e.target.value as StitchWidthPolicy);
+                        setStitchPreviewReady(false);
+                      }}
+                      className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 text-xs text-[#E6EDF3]"
+                    >
+                      <option value="native_max">Keep Native Width (No Stretch)</option>
+                      <option value="fit_max">Scale to Widest Page</option>
+                      <option value="fit_min">Scale to Narrowest Page</option>
+                      <option value="custom">Custom Width (Keep Aspect)</option>
+                    </select>
+                  </div>
+
+                  {stitchWidthPolicy === 'custom' ? (
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[#8B97A8]">
+                        Custom Canvas Width (px)
+                      </label>
+                      <input
+                        type="number"
+                        min={64}
+                        max={20000}
+                        value={stitchCustomWidth}
+                        onChange={(e) => {
+                          setStitchCustomWidth(Math.max(64, Number(e.target.value) || 800));
+                          setStitchPreviewReady(false);
+                        }}
+                        className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 font-mono-tabular text-xs text-[#E6EDF3]"
+                      />
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#8B97A8]">
+                      Horizontal Alignment
+                    </label>
+                    <select
+                      value={stitchAlignment}
+                      onChange={(e) => {
+                        setStitchAlignment(e.target.value as StitchAlignment);
+                        setStitchPreviewReady(false);
+                      }}
+                      className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 text-xs text-[#E6EDF3]"
+                    >
+                      <option value="left">Left</option>
+                      <option value="center">Center</option>
+                      <option value="right">Right</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[#9AA5B4]">Width Policy</label>
-                  <select
-                    value={stitchWidthPolicy}
-                    onChange={(e) => {
-                      setStitchWidthPolicy(e.target.value as StitchWidthPolicy);
-                      setStitchPreviewReady(false);
-                    }}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 text-xs text-[#E6EDF3]"
+                {/* Stitching Sequence List */}
+                <div className="space-y-2 p-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-[#7B8797]">
+                      Stitch Sequence (Top → Bottom)
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-[#8B97A8]">
+                      {stitchPageIds.length}
+                    </span>
+                  </div>
+
+                  {stitchPageIds.length === 0 ? (
+                    <p className="text-[11px] text-[#6C7787]">
+                      Click pages on the left to build the vertical stitch sequence.
+                    </p>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto rounded border border-[#1E2532] bg-[#0B0E14] divide-y divide-[#1E2532]">
+                      {stitchPageIds.map((pid, idx) => {
+                        const p = pageMap.get(pid);
+                        if (!p) return null;
+                        return (
+                          <div
+                            key={pid}
+                            className="flex items-center justify-between px-2.5 py-1.5 text-xs"
+                          >
+                            <span className="font-mono-tabular text-[#E6EDF3]">
+                              {idx + 1}. Page #{p.page_number}{' '}
+                              <span className="text-[#6C7787]">
+                                ({p.width ?? '?'}×{p.height ?? '?'})
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveStitchOrder(idx, -1)}
+                                className="rounded p-1 text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3] disabled:opacity-30"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === stitchPageIds.length - 1}
+                                onClick={() => moveStitchOrder(idx, 1)}
+                                className="rounded p-1 text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3] disabled:opacity-30"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Stitch Actions */}
+                <div className="space-y-2 p-3">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="w-full"
+                    disabled={stitching || stitchPageIds.length === 0}
+                    onClick={() => void handleStitchPages(false)}
                   >
-                    <option value="native_max">Keep Native Width (No Stretch)</option>
-                    <option value="fit_max">Scale to Widest Page</option>
-                    <option value="fit_min">Scale to Narrowest Page</option>
-                    <option value="custom">Custom Width (Keep Aspect)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[#9AA5B4]">Horizontal Alignment</label>
-                  <select
-                    value={stitchAlignment}
-                    onChange={(e) => {
-                      setStitchAlignment(e.target.value as StitchAlignment);
-                      setStitchPreviewReady(false);
-                    }}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 text-xs text-[#E6EDF3]"
+                    <RefreshCw className={`h-3.5 w-3.5 ${stitching ? 'animate-spin' : ''}`} />
+                    <span>{stitching ? 'Stitching...' : 'Stitch & Preview'}</span>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    className="w-full"
+                    disabled={stitching || stitchPageIds.length === 0}
+                    onClick={() => void handleStitchPages(true)}
                   >
-                    <option value="left">Left</option>
-                    <option value="center">Center</option>
-                    <option value="right">Right</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[#9AA5B4]">Canvas Background</label>
-                  <input
-                    type="color"
-                    value={stitchBgColor}
-                    onChange={(e) => {
-                      setStitchBgColor(e.target.value);
-                      setStitchPreviewReady(false);
-                    }}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] p-0.5"
-                  />
-                </div>
-              </div>
-
-              {stitchWidthPolicy === 'custom' ? (
-                <div className="max-w-xs">
-                  <label className="mb-1 block text-xs text-[#9AA5B4]">
-                    Custom Stitched Canvas Width (px)
-                  </label>
-                  <input
-                    type="number"
-                    min={64}
-                    max={20000}
-                    value={stitchCustomWidth}
-                    onChange={(e) => {
-                      setStitchCustomWidth(Math.max(64, Number(e.target.value) || 800));
-                      setStitchPreviewReady(false);
-                    }}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2.5 font-mono-tabular text-xs text-[#E6EDF3]"
-                  />
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#222A36]">
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={uploadInputRef}
-                    type="file"
-                    accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void handleUploadExternalFallback(file);
-                      e.target.value = '';
-                    }}
-                  />
+                    <Scissors className="h-3.5 w-3.5" />
+                    <span>Stitch &amp; Start Cutting</span>
+                  </Button>
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="xs"
+                    className="w-full"
                     onClick={() => uploadInputRef.current?.click()}
                     disabled={stitching}
                   >
@@ -1195,376 +1425,239 @@ export function LongPageSplitterView({
                     <span>Or Load External Strip</span>
                   </Button>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={stitching || stitchPageIds.length === 0}
-                    onClick={() => void handleStitchPages(false)}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${stitching ? 'animate-spin' : ''}`} />
-                    <span>
-                      {stitching ? 'Stitching...' : 'Stitch & Preview Continuous Image'}
-                    </span>
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={stitching || stitchPageIds.length === 0}
-                    onClick={() => void handleStitchPages(true)}
-                  >
-                    <Scissors className="h-3.5 w-3.5" />
-                    <span>Stitch & Start Cutting</span>
-                  </Button>
-                </div>
               </div>
-            </div>
-          </div>
-
-          {/* Right: Live Stitched Continuous Image Preview */}
-          <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-4 flex flex-col xl:col-span-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-sm font-semibold text-[#E6EDF3]">
-                  3. Stitched Continuous Result
-                </h2>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {activeSplit && stitchPreviewReady ? (
-                  <p className="font-mono-tabular text-xs text-[#60A5FA]">
-                    {activeSplit.image_width} × {activeSplit.image_height} px ·{' '}
-                    {activeSplit.source_page_ids.length} source page(s)
-                  </p>
+                  <>
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#1E2532] px-3 py-2 text-xs">
+                      <span className="font-mono-tabular text-[#60A5FA]">
+                        {activeSplit.image_width} × {activeSplit.image_height}px
+                      </span>
+                      <Button variant="primary" size="xs" onClick={() => setStage('split')}>
+                        <span>Proceed to Split</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto bg-[#090B0F] p-3 flex justify-center items-start">
+                      <img
+                        key={`${activeSplit.id}-${activeSplit.source_asset_id}-${activeSplit.updated_at}`}
+                        src={dataService.phase6.getSplitOverviewUrl(
+                          projectId,
+                          chapterId,
+                          activeSplit.id,
+                          420
+                        )}
+                        alt="Stitched continuous chapter preview"
+                        className="w-full max-w-[320px] rounded border border-[#1E2532]"
+                      />
+                    </div>
+                  </>
                 ) : (
-                  <p className="text-xs text-[#9AA5B4]">
-                    Click &ldquo;Stitch & Preview Continuous Image&rdquo; to inspect before splitting.
-                  </p>
+                  <WorkspaceEmptyState
+                    icon={<Layers className="h-5 w-5" />}
+                    title="No stitched preview yet"
+                    description={`Selected pages (${stitchEstimate.count}) will be combined seamlessly into a continuous vertical strip (${stitchEstimate.width} × ${stitchEstimate.height}px est.).`}
+                    actions={
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={stitching || stitchPageIds.length === 0}
+                        onClick={() => void handleStitchPages(false)}
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${stitching ? 'animate-spin' : ''}`} />
+                        <span>Generate Preview</span>
+                      </Button>
+                    }
+                  />
                 )}
               </div>
-
-              {activeSplit && stitchPreviewReady ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setStage('split')}
-                >
-                  <span>Proceed to Split</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Button>
-              ) : null}
-            </div>
-
-            <div className="flex-1 min-h-[420px] max-h-[600px] overflow-y-auto rounded border border-[#222A36] bg-[#0B0D11] p-3 flex justify-center items-start">
-              {activeSplit && stitchPreviewReady ? (
-                <img
-                  key={`${activeSplit.id}-${activeSplit.source_asset_id}-${activeSplit.updated_at}`}
-                  src={dataService.phase6.getSplitOverviewUrl(
-                    projectId,
-                    chapterId,
-                    activeSplit.id,
-                    420
-                  )}
-                  alt="Stitched continuous chapter preview"
-                  className="w-full max-w-[380px] rounded border border-[#2B3544]"
-                />
-              ) : (
-                <div className="my-auto text-center text-xs text-[#6C7787] max-w-xs space-y-2">
-                  <Layers className="mx-auto h-8 w-8 opacity-45" />
-                  <p>
-                    Selected chapter pages ({stitchEstimate.count}) will be combined seamlessly into a continuous vertical canvas ({stitchEstimate.width} × {stitchEstimate.height} px est.).
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
+            )}
+          </aside>
         </div>
       ) : activeSplit ? (
         /* ===================================================================
-           STAGE 2: SPLIT WORKSPACE ON STITCHED CONTINUOUS IMAGE
+           STAGE 2: FULL-HEIGHT 3-PANE SPLIT STUDIO
            =================================================================== */
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-          {/* Left: Overview Minimap & Cut Controls */}
-          <div className="space-y-3 xl:col-span-3">
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-3 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#E6EDF3]">Stitched Image</span>
-                <span className="font-mono-tabular text-[#60A5FA]">
-                  {activeSplit.image_width} × {activeSplit.image_height} px
-                </span>
-              </div>
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Panel: Auto Cut Distribution & Overview Minimap */}
+          {leftPanelOpen ? (
+            <aside className="flex w-[248px] shrink-0 flex-col border-r border-[#1E2532] bg-[#12161D]">
+              <WorkspacePanelHeader
+                title="Split Controls"
+                meta={`${activeSplit.image_width}×${activeSplit.image_height}`}
+              />
 
-              {activeSplit.operation_mode === 'stitch_and_split' ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="w-full justify-start border border-[#222A36]"
-                  onClick={() => setStage('stitch')}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>
-                    Back to Stitch Setup ({activeSplit.source_page_ids.length} source pgs)
-                  </span>
-                </Button>
-              ) : null}
+              <div className="flex-1 overflow-y-auto divide-y divide-[#1E2532]">
+                {activeSplit.operation_mode === 'stitch_and_split' ? (
+                  <div className="p-2.5">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="w-full justify-start"
+                      onClick={() => setStage('stitch')}
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span>Back to Stitch ({activeSplit.source_page_ids.length} pgs)</span>
+                    </Button>
+                  </div>
+                ) : null}
 
-              <div className="space-y-2 border-t border-[#222A36] pt-2">
-                <div className="text-xs font-semibold text-[#E6EDF3]">Auto Cut Distribution</div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="mb-0.5 block text-[11px] text-[#9AA5B4]">
-                      Target Height (px)
-                    </label>
-                    <input
-                      type="number"
-                      min={128}
-                      max={activeSplit.image_height}
-                      value={targetPageHeight}
-                      onChange={(e) =>
-                        setTargetPageHeight(Math.max(128, Number(e.target.value) || 1200))
-                      }
-                      className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 font-mono-tabular text-xs text-[#E6EDF3]"
-                    />
+                <div className="space-y-2 p-3 text-xs">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#7B8797]">
+                    Auto Cut Distribution
                   </div>
-                  <div>
-                    <label className="mb-0.5 block text-[11px] text-[#9AA5B4]">
-                      Final Page (opt)
-                    </label>
-                    <input
-                      type="number"
-                      min={64}
-                      max={activeSplit.image_height}
-                      placeholder="Auto"
-                      value={finalPageHeightInput}
-                      onChange={(e) => setFinalPageHeightInput(e.target.value)}
-                      className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 font-mono-tabular text-xs text-[#E6EDF3] placeholder-[#6C7787]"
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-[#8B97A8]">
+                        Target H (px)
+                      </label>
+                      <input
+                        type="number"
+                        min={128}
+                        max={activeSplit.image_height}
+                        value={targetPageHeight}
+                        onChange={(e) =>
+                          setTargetPageHeight(Math.max(128, Number(e.target.value) || 1200))
+                        }
+                        className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 font-mono-tabular text-xs text-[#E6EDF3]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[11px] text-[#8B97A8]">
+                        Final (opt)
+                      </label>
+                      <input
+                        type="number"
+                        min={64}
+                        max={activeSplit.image_height}
+                        placeholder="Auto"
+                        value={finalPageHeightInput}
+                        onChange={(e) => setFinalPageHeightInput(e.target.value)}
+                        className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 font-mono-tabular text-xs text-[#E6EDF3] placeholder-[#6C7787]"
+                      />
+                    </div>
                   </div>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="w-full"
+                    onClick={handleDistributeCuts}
+                  >
+                    <Grid2x2 className="h-3.5 w-3.5" />
+                    <span>Distribute ({cuts.length + 1} Pages)</span>
+                  </Button>
                 </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  onClick={handleDistributeCuts}
-                >
-                  <Grid2x2 className="h-3.5 w-3.5" />
-                  <span>Distribute Cuts ({cuts.length + 1} Pages)</span>
-                </Button>
-              </div>
 
-              <div className="space-y-2 border-t border-[#222A36] pt-2 text-xs">
-                <label className="inline-flex items-center gap-2 text-[#E6EDF3]">
-                  <input
-                    type="checkbox"
-                    checked={adaptiveSpacing}
-                    onChange={(e) => setAdaptiveSpacing(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#3B82F6]"
-                  />
-                  <span>Adaptive spacing (adjust next unlocked cut)</span>
-                </label>
-
-                {ocrOverlays.length > 0 ? (
-                  <label className="inline-flex items-center gap-2 text-[#FCD34D]">
+                <div className="space-y-2 p-3 text-xs">
+                  <label className="flex items-start gap-2 text-[#C9D3DF]">
                     <input
                       type="checkbox"
-                      checked={showOcrOverlay}
-                      onChange={(e) => setShowOcrOverlay(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#F59E0B]"
+                      checked={adaptiveSpacing}
+                      onChange={(e) => setAdaptiveSpacing(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#3B82F6]"
                     />
-                    <span>Show read-only OCR text regions ({ocrOverlays.length})</span>
+                    <span className="leading-snug">
+                      Adaptive spacing (adjust next unlocked cut)
+                    </span>
                   </label>
-                ) : null}
-              </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 border-t border-[#222A36] pt-2">
-                <Button
-                  variant={addCutMode ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => {
-                    setAddCutMode((v) => !v);
-                    setPanMode(false);
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{addCutMode ? 'Click Image...' : 'Add Cut'}</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    const centerY = Math.round(
-                      (scrollTopPx + viewportHeightPx / 2) / Math.max(0.05, zoomScale)
-                    );
-                    handleAddCutAtY(centerY);
-                  }}
-                >
-                  + At Center
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={historyPast.length === 0}
-                  onClick={handleUndo}
-                  title="Undo (Ctrl+Z)"
-                >
-                  <Undo2 className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={historyFuture.length === 0}
-                  onClick={handleRedo}
-                  title="Redo (Ctrl+Y)"
-                >
-                  <Redo2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
+                  {ocrOverlays.length > 0 ? (
+                    <label className="flex items-start gap-2 text-[#FCD34D]">
+                      <input
+                        type="checkbox"
+                        checked={showOcrOverlay}
+                        onChange={(e) => setShowOcrOverlay(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-[#F59E0B]"
+                      />
+                      <span className="leading-snug">
+                        Show OCR regions ({ocrOverlays.length})
+                      </span>
+                    </label>
+                  ) : null}
+                </div>
 
-            {/* Minimap */}
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-3">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#E6EDF3]">Overview Minimap</span>
-                <span className="text-[11px] text-[#6C7787]">Click to jump</span>
-              </div>
-              <div className="flex justify-center">
-                <div
-                  className="relative max-h-[300px] overflow-y-auto rounded border border-[#2B3544] bg-[#0B0D11] cursor-pointer"
-                  onClick={(e) => {
-                    const img = e.currentTarget.querySelector('img');
-                    if (!img) return;
-                    const imgRect = img.getBoundingClientRect();
-                    const ratio = Math.max(
-                      0,
-                      Math.min(1, (e.clientY - imgRect.top) / Math.max(1, imgRect.height))
-                    );
-                    scrollToDocY(ratio * activeSplit.image_height);
-                  }}
-                >
-                  <div className="relative w-36">
-                    <img
-                      src={dataService.phase6.getSplitOverviewUrl(
-                        projectId,
-                        chapterId,
-                        activeSplit.id,
-                        160
-                      )}
-                      alt="Stitched strip overview"
-                      className="block w-full select-none pointer-events-none"
-                    />
-                    {cuts.map((c) => {
-                      const pct = (c.y / activeSplit.image_height) * 100;
-                      const isSel = c.id === selectedCutId;
-                      return (
-                        <div
-                          key={c.id}
-                          style={{ top: `${pct}%` }}
-                          className={`pointer-events-none absolute inset-x-0 h-[2px] ${
-                            isSel ? 'bg-[#F59E0B]' : c.locked ? 'bg-[#22C55E]' : 'bg-[#EF4444]'
-                          }`}
-                        />
-                      );
-                    })}
+                {/* Overview Minimap */}
+                <div className="space-y-2 p-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold uppercase tracking-wide text-[#7B8797]">
+                      Minimap
+                    </span>
+                    <span className="text-[#6C7787]">Click to jump</span>
+                  </div>
+                  <div className="flex justify-center">
                     <div
-                      style={{
-                        top: `${Math.max(
+                      className="relative max-h-[280px] overflow-y-auto rounded border border-[#1E2532] bg-[#090B0F] cursor-pointer"
+                      onClick={(e) => {
+                        const img = e.currentTarget.querySelector('img');
+                        if (!img) return;
+                        const imgRect = img.getBoundingClientRect();
+                        const ratio = Math.max(
                           0,
-                          Math.min(
-                            100,
-                            ((scrollTopPx / Math.max(0.05, zoomScale)) /
-                              activeSplit.image_height) *
-                              100
-                          )
-                        )}%`,
-                        height: `${Math.max(
-                          3,
-                          Math.min(
-                            100,
-                            ((viewportHeightPx / Math.max(0.05, zoomScale)) /
-                              activeSplit.image_height) *
-                              100
-                          )
-                        )}%`,
+                          Math.min(1, (e.clientY - imgRect.top) / Math.max(1, imgRect.height))
+                        );
+                        scrollToDocY(ratio * activeSplit.image_height);
                       }}
-                      className="pointer-events-none absolute inset-x-0 border border-[#3B82F6] bg-[#3B82F6]/20"
-                    />
+                    >
+                      <div className="relative w-36">
+                        <img
+                          src={dataService.phase6.getSplitOverviewUrl(
+                            projectId,
+                            chapterId,
+                            activeSplit.id,
+                            160
+                          )}
+                          alt="Stitched strip overview"
+                          className="block w-full select-none pointer-events-none"
+                        />
+                        {cuts.map((c) => {
+                          const pct = (c.y / activeSplit.image_height) * 100;
+                          const isSel = c.id === selectedCutId;
+                          return (
+                            <div
+                              key={c.id}
+                              style={{ top: `${pct}%` }}
+                              className={`pointer-events-none absolute inset-x-0 h-[2px] ${
+                                isSel ? 'bg-[#F59E0B]' : c.locked ? 'bg-[#22C55E]' : 'bg-[#EF4444]'
+                              }`}
+                            />
+                          );
+                        })}
+                        <div
+                          style={{
+                            top: `${Math.max(
+                              0,
+                              Math.min(
+                                100,
+                                (scrollTopPx /
+                                  Math.max(0.05, zoomScale) /
+                                  activeSplit.image_height) *
+                                  100
+                              )
+                            )}%`,
+                            height: `${Math.max(
+                              3,
+                              Math.min(
+                                100,
+                                (viewportHeightPx /
+                                  Math.max(0.05, zoomScale) /
+                                  activeSplit.image_height) *
+                                  100
+                              )
+                            )}%`,
+                          }}
+                          className="pointer-events-none absolute inset-x-0 border border-[#3B82F6] bg-[#3B82F6]/20"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
+            </aside>
+          ) : null}
 
-          {/* Center: Scrollable Virtualized Stitched Strip / Split Preview */}
-          <div className="flex flex-col rounded-lg border border-[#222A36] bg-[#12161D] xl:col-span-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222A36] px-3 py-2">
-              <div className="flex items-center gap-1 rounded border border-[#222A36] bg-[#0B0D11] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setViewTab('workspace')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium ${
-                    viewTab === 'workspace'
-                      ? 'bg-[#1D2430] text-[#E6EDF3]'
-                      : 'text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  Cutting Workspace
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewTab('preview')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium ${
-                    viewTab === 'preview'
-                      ? 'bg-[#1D2430] text-[#E6EDF3]'
-                      : 'text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  Split Preview ({segments.length} pages)
-                </button>
-              </div>
-
-              {viewTab === 'workspace' ? (
-                <div className="flex items-center gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPanMode((v) => !v);
-                      setAddCutMode(false);
-                    }}
-                    title="Drag to Pan"
-                    className={`rounded border px-2 py-1 inline-flex items-center gap-1 ${
-                      panMode
-                        ? 'border-[#3B82F6] bg-[#3B82F6]/20 text-[#E6EDF3]'
-                        : 'border-[#2B3544] text-[#9AA5B4] hover:text-[#E6EDF3]'
-                    }`}
-                  >
-                    <Hand className="h-3.5 w-3.5" />
-                    <span>Pan</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setZoomScale((z) => Math.max(0.1, Number((z - 0.1).toFixed(2))))
-                    }
-                    className="rounded border border-[#2B3544] p-1 text-[#9AA5B4] hover:text-[#E6EDF3]"
-                    title="Zoom Out"
-                  >
-                    <ZoomOut className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="font-mono-tabular w-12 text-center text-[#E6EDF3]">
-                    {Math.round(zoomScale * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setZoomScale((z) => Math.min(3, Number((z + 0.1).toFixed(2))))
-                    }
-                    className="rounded border border-[#2B3544] p-1 text-[#9AA5B4] hover:text-[#E6EDF3]"
-                    title="Zoom In"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ) : null}
-            </div>
-
+          {/* Center: Full-Height Virtualized Cutting Workspace / Split Preview */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
             {viewTab === 'workspace' ? (
               <div
                 ref={scrollContainerRef}
@@ -1581,7 +1674,7 @@ export function LongPageSplitterView({
                     startScrollTop: e.currentTarget.scrollTop,
                   });
                 }}
-                className={`relative h-[620px] overflow-auto bg-[#0B0D11] p-4 focus:outline-none ${
+                className={`relative min-h-0 flex-1 overflow-auto bg-[#090B0F] p-5 focus:outline-none ${
                   panMode ? 'cursor-grab active:cursor-grabbing' : ''
                 }`}
               >
@@ -1697,19 +1790,19 @@ export function LongPageSplitterView({
                 </div>
               </div>
             ) : (
-              <div className="h-[620px] overflow-y-auto bg-[#0B0D11] p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs text-[#9AA5B4]">
+              <div className="min-h-0 flex-1 overflow-y-auto bg-[#090B0F] p-4 space-y-3">
+                <div className="flex items-center justify-between text-xs text-[#8B97A8]">
                   <span>
                     Total Resulting Pages:{' '}
                     <strong className="font-mono-tabular text-[#E6EDF3]">{segments.length}</strong>
                   </span>
                   <span>Zero gaps · Zero overlaps · Full resolution preserved</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {segments.map((seg, orderIdx) => (
                     <div
                       key={`${seg.segmentIndex}-${seg.yStart}`}
-                      className="rounded-lg border border-[#222A36] bg-[#12161D] p-2.5 space-y-2"
+                      className="rounded border border-[#1E2532] bg-[#12161D] p-2.5 space-y-2"
                     >
                       <div className="flex items-center justify-between text-xs">
                         <div>
@@ -1717,7 +1810,7 @@ export function LongPageSplitterView({
                             Output #{seg.outputOrder}
                           </span>
                           <span className="ml-2 font-mono-tabular text-[11px] text-[#60A5FA]">
-                            {seg.width} × {seg.height} px
+                            {seg.width} × {seg.height}px
                           </span>
                         </div>
                         <div className="flex items-center gap-1">
@@ -1726,7 +1819,7 @@ export function LongPageSplitterView({
                             disabled={orderIdx === 0}
                             onClick={() => moveSegmentOrder(orderIdx, -1)}
                             title="Move earlier"
-                            className="rounded p-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3] disabled:opacity-30"
+                            className="rounded p-1 text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3] disabled:opacity-30"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -1735,7 +1828,7 @@ export function LongPageSplitterView({
                             disabled={orderIdx === segments.length - 1}
                             onClick={() => moveSegmentOrder(orderIdx, 1)}
                             title="Move later"
-                            className="rounded p-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3] disabled:opacity-30"
+                            className="rounded p-1 text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3] disabled:opacity-30"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>
@@ -1743,7 +1836,7 @@ export function LongPageSplitterView({
                             type="button"
                             onClick={() => setInspectedSegment(seg)}
                             title="Inspect page full size"
-                            className="rounded p-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3]"
+                            className="rounded p-1 text-[#8B97A8] hover:bg-[#1A212D] hover:text-[#E6EDF3]"
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
@@ -1752,7 +1845,7 @@ export function LongPageSplitterView({
                       <div className="font-mono-tabular text-[10px] text-[#6C7787]">
                         Source span Y: {seg.yStart} → {seg.yEnd} (Segment #{seg.segmentIndex + 1})
                       </div>
-                      <div className="flex h-48 items-center justify-center overflow-hidden rounded border border-[#222A36] bg-[#0B0D11]">
+                      <div className="flex h-48 items-center justify-center overflow-hidden rounded border border-[#1E2532] bg-[#0B0E14]">
                         <img
                           src={dataService.phase6.getSegmentPreviewUrl(
                             projectId,
@@ -1774,270 +1867,310 @@ export function LongPageSplitterView({
             )}
           </div>
 
-          {/* Right: Cut Inspection, Placement Mode & Execute */}
-          <div className="space-y-3 xl:col-span-3">
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-3 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#E6EDF3]">Cut Content Inspection</span>
-                {selectedCut ? (
-                  <span className="font-mono-tabular text-[#FCD34D]">Y={selectedCut.y}</span>
-                ) : null}
-              </div>
+          {/* Right Inspector: Cut Magnifier, Cuts/Pages List, Placement & Execute */}
+          {rightPanelOpen ? (
+            <aside className="flex w-[300px] shrink-0 flex-col border-l border-[#1E2532] bg-[#12161D]">
+              <WorkspacePanelHeader
+                title="Cut & Output"
+                meta={`${cuts.length} cuts · ${segments.length} pgs`}
+              />
 
-              {selectedCut ? (
-                <>
-                  <div className="relative h-44 overflow-hidden rounded border border-[#F59E0B]/50 bg-[#0B0D11]">
-                    {debouncedCutY !== null ? (
-                      <img
-                        src={dataService.phase6.getCutInspectionUrl(
-                          projectId,
-                          chapterId,
-                          activeSplit.id,
-                          debouncedCutY,
-                          Math.round(240 / inspectionZoom),
-                          1200
-                        )}
-                        alt="High zoom cut inspection"
-                        className="h-full w-full object-cover"
-                      />
+              <div className="flex-1 overflow-y-auto divide-y divide-[#1E2532]">
+                {/* Cut Content Inspection */}
+                <div className="space-y-2.5 p-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-[#7B8797]">
+                      Cut Inspection
+                    </span>
+                    {selectedCut ? (
+                      <span className="font-mono-tabular text-[#FCD34D]">Y={selectedCut.y}</span>
                     ) : null}
-                    <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 border-t-2 border-[#F59E0B]" />
-                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-[#E6EDF3]">
-                      Above cut
-                    </span>
-                    <span className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-[#E6EDF3]">
-                      Below cut
-                    </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#9AA5B4]">
-                    <span>Inspect Zoom ({inspectionZoom.toFixed(1)}×)</span>
-                    <input
-                      type="range"
-                      min={1}
-                      max={4}
-                      step={0.2}
-                      value={inspectionZoom}
-                      onChange={(e) => setInspectionZoom(Number(e.target.value))}
-                      className="w-28 accent-[#F59E0B]"
-                    />
-                  </div>
+                  {selectedCut ? (
+                    <>
+                      <div className="relative h-40 overflow-hidden rounded border border-[#F59E0B]/45 bg-[#090B0F]">
+                        {debouncedCutY !== null ? (
+                          <img
+                            src={dataService.phase6.getCutInspectionUrl(
+                              projectId,
+                              chapterId,
+                              activeSplit.id,
+                              debouncedCutY,
+                              Math.round(240 / inspectionZoom),
+                              1200
+                            )}
+                            alt="High zoom cut inspection"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : null}
+                        <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 border-t-2 border-[#F59E0B]" />
+                        <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-[#E6EDF3]">
+                          Above
+                        </span>
+                        <span className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-[#E6EDF3]">
+                          Below
+                        </span>
+                      </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="mb-0.5 block text-[10px] text-[#9AA5B4]">Exact Y (px)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={activeSplit.image_height - 1}
-                        disabled={selectedCut.locked}
-                        value={selectedCut.y}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          if (Number.isFinite(val)) {
-                            handleMoveCutY(selectedCut.id, val);
-                          }
-                        }}
-                        className="h-7 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 font-mono-tabular text-xs text-[#E6EDF3] disabled:opacity-50"
-                      />
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#8B97A8]">
+                        <span>Zoom ({inspectionZoom.toFixed(1)}×)</span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={4}
+                          step={0.2}
+                          value={inspectionZoom}
+                          onChange={(e) => setInspectionZoom(Number(e.target.value))}
+                          className="w-28 accent-[#F59E0B]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="mb-0.5 block text-[10px] text-[#8B97A8]">
+                            Exact Y (px)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={activeSplit.image_height - 1}
+                            disabled={selectedCut.locked}
+                            value={selectedCut.y}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val)) {
+                                handleMoveCutY(selectedCut.id, val);
+                              }
+                            }}
+                            className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 font-mono-tabular text-xs text-[#E6EDF3] disabled:opacity-50"
+                          />
+                        </div>
+                        <div className="flex items-end gap-1">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            className="flex-1"
+                            onClick={() => handleToggleCutLock(selectedCut.id)}
+                          >
+                            {selectedCut.locked ? (
+                              <>
+                                <Unlock className="h-3 w-3" />
+                                <span>Unlock</span>
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="h-3 w-3" />
+                                <span>Lock</span>
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            onClick={() => handleDeleteCut(selectedCut.id)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1">
+                        {[-10, -1, 1, 10].map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            disabled={selectedCut.locked}
+                            onClick={() => handleMoveCutY(selectedCut.id, selectedCut.y + delta)}
+                            className="h-6 rounded border border-[#222A36] bg-[#0B0E14] font-mono-tabular text-[11px] text-[#E6EDF3] hover:bg-[#1A212D] disabled:opacity-40"
+                          >
+                            {delta > 0 ? `+${delta}` : delta}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="py-4 text-center text-xs text-[#6C7787]">
+                      Select or add a cut line to inspect content above and below it.
                     </div>
-                    <div className="flex items-end gap-1">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1 h-7 px-1.5 text-[11px]"
-                        onClick={() => handleToggleCutLock(selectedCut.id)}
-                      >
-                        {selectedCut.locked ? (
-                          <>
-                            <Unlock className="h-3 w-3" />
-                            <span>Unlock</span>
-                          </>
-                        ) : (
-                          <>
-                            <Lock className="h-3 w-3" />
-                            <span>Lock</span>
-                          </>
-                        )}
-                      </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        className="h-7 px-2"
-                        onClick={() => handleDeleteCut(selectedCut.id)}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    </div>
+                  )}
+                </div>
+
+                {/* Cuts & Resulting Pages Lists */}
+                <div className="space-y-2 p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#7B8797]">
+                    Cuts &amp; Output Dimensions
                   </div>
 
-                  <div className="grid grid-cols-4 gap-1">
-                    {[-10, -1, 1, 10].map((delta) => (
+                  <div className="max-h-32 overflow-y-auto rounded border border-[#1E2532] bg-[#0B0E14] divide-y divide-[#1E2532]">
+                    {cuts.map((cut, idx) => (
                       <button
-                        key={delta}
+                        key={cut.id}
                         type="button"
-                        disabled={selectedCut.locked}
-                        onClick={() => handleMoveCutY(selectedCut.id, selectedCut.y + delta)}
-                        className="rounded border border-[#2B3544] bg-[#0B0D11] py-1 font-mono-tabular text-[11px] text-[#E6EDF3] hover:bg-[#1D2430] disabled:opacity-40"
+                        onClick={() => {
+                          setSelectedCutId(cut.id);
+                          scrollToDocY(cut.y);
+                        }}
+                        className={`flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs ${
+                          cut.id === selectedCutId
+                            ? 'bg-[#F59E0B]/15 text-[#FCD34D]'
+                            : 'text-[#8B97A8] hover:bg-[#151B25] hover:text-[#E6EDF3]'
+                        }`}
                       >
-                        {delta > 0 ? `+${delta}` : delta}
+                        <span className="font-mono-tabular">
+                          Cut #{idx + 1} · Y={cut.y}px
+                        </span>
+                        <span className="text-[10px]">{cut.locked ? 'Locked' : 'Unlocked'}</span>
                       </button>
                     ))}
                   </div>
-                </>
-              ) : (
-                <div className="py-6 text-center text-xs text-[#6C7787]">
-                  Select or add a horizontal cut line to inspect content above and below it.
-                </div>
-              )}
-            </div>
 
-            {/* Cuts, Sequence Placement & Generate New Pages */}
-            <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-3 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#E6EDF3]">
-                  Cuts ({cuts.length}) · Pages ({segments.length})
-                </span>
-              </div>
-
-              <div className="max-h-32 overflow-y-auto rounded border border-[#222A36] bg-[#0B0D11] divide-y divide-[#222A36]">
-                {cuts.map((cut, idx) => (
-                  <button
-                    key={cut.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCutId(cut.id);
-                      scrollToDocY(cut.y);
-                    }}
-                    className={`flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs ${
-                      cut.id === selectedCutId
-                        ? 'bg-[#F59E0B]/15 text-[#FCD34D]'
-                        : 'text-[#9AA5B4] hover:bg-[#171C25] hover:text-[#E6EDF3]'
-                    }`}
-                  >
-                    <span className="font-mono-tabular">
-                      Cut #{idx + 1} · Y={cut.y}px
-                    </span>
-                    <span className="text-[10px]">{cut.locked ? 'Locked' : 'Unlocked'}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="max-h-28 overflow-y-auto rounded border border-[#222A36] bg-[#0B0D11] divide-y divide-[#222A36]">
-                {segments.map((seg) => (
-                  <div
-                    key={`dim-${seg.segmentIndex}-${seg.yStart}`}
-                    className="flex items-center justify-between px-2.5 py-1 font-mono-tabular text-[11px] text-[#9AA5B4]"
-                  >
-                    <span>Page #{seg.outputOrder}</span>
-                    <span className="text-[#E6EDF3]">
-                      {seg.width} × {seg.height}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {activeSplit.operation_mode === 'stitch_and_split' ||
-              activeSplit.source_page_ids.length > 0 ||
-              activeSplit.operation_mode === 'single_image' ? (
-                <div className="space-y-2">
-                  <div>
-                    <label className="mb-1 block text-[11px] text-[#9AA5B4]">
-                      Chapter Sequence Placement
-                    </label>
-                    <select
-                      value={placementMode}
-                      onChange={(e) => {
-                        const next = e.target.value as SequencePlacementMode;
-                        setPlacementMode(next);
-                        if (next !== 'replace_selected') {
-                          setDeleteOriginalAssets(false);
-                        }
-                      }}
-                      className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 text-xs text-[#E6EDF3]"
-                    >
-                      <option value="replace_selected">
-                        Replace selected pages in sequence
-                      </option>
-                      <option value="insert_before">Insert before selected pages</option>
-                      <option value="insert_after">Insert after selected pages</option>
-                      <option value="append_end">Append at end of chapter</option>
-                    </select>
-                  </div>
-
-                  <div
-                    className={`rounded border p-2.5 text-xs transition-colors ${
-                      willDeleteOriginals
-                        ? 'border-[#F59E0B]/50 bg-[#F59E0B]/10'
-                        : 'border-[#222A36] bg-[#0B0D11]'
-                    }`}
-                  >
-                    <label className="flex items-start gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={willDeleteOriginals}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          if (checked && placementMode !== 'replace_selected') {
-                            setPlacementMode('replace_selected');
-                          }
-                          setDeleteOriginalAssets(checked);
-                        }}
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#F59E0B]"
-                      />
-                      <span className="leading-snug text-[#E6EDF3]">
-                        <span className="font-medium">
-                          Replace &amp; permanently delete original image(s)
-                        </span>
-                        <span className="mt-0.5 block text-[11px] text-[#9AA5B4]">
-                          {willDeleteOriginals
-                            ? `The ${Math.max(1, activeSplit.source_page_ids.length)} original source image file(s) will be permanently deleted only after the new pages are generated and saved.`
-                            : 'Off by default. Original files stay preserved in Recover Assets unless checked.'}
-                        </span>
-                      </span>
-                    </label>
-                    {willDeleteOriginals ? (
-                      <div className="mt-2 flex items-start gap-1.5 rounded border border-[#DC2626]/40 bg-[#DC2626]/10 px-2 py-1.5 text-[11px] text-[#FCA5A5]">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Permanent deletion cannot be undone. If generation fails, original files are left completely untouched.
+                  <div className="max-h-28 overflow-y-auto rounded border border-[#1E2532] bg-[#0B0E14] divide-y divide-[#1E2532]">
+                    {segments.map((seg) => (
+                      <div
+                        key={`dim-${seg.segmentIndex}-${seg.yStart}`}
+                        className="flex items-center justify-between px-2.5 py-1 font-mono-tabular text-[11px] text-[#8B97A8]"
+                      >
+                        <span>Page #{seg.outputOrder}</span>
+                        <span className="text-[#E6EDF3]">
+                          {seg.width} × {seg.height}
                         </span>
                       </div>
-                    ) : null}
+                    ))}
                   </div>
                 </div>
-              ) : null}
 
-              <div className="space-y-2 pt-1">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  disabled={saving || executing}
-                  onClick={() => void handleSaveDraft()}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>{saving ? 'Saving...' : 'Save Cut Draft'}</span>
-                </Button>
-                <Button
-                  variant={willDeleteOriginals ? 'danger' : 'primary'}
-                  size="sm"
-                  className="w-full"
-                  disabled={executing || segments.length === 0}
-                  onClick={() => setConfirmExecuteOpen(true)}
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  <span>
-                    {willDeleteOriginals
-                      ? `Replace & Delete Originals (${segments.length} Pages)`
-                      : `Confirm & Generate (${segments.length} Pages)`}
-                  </span>
-                </Button>
+                {/* Placement Mode & Execute */}
+                <div className="space-y-2.5 p-3">
+                  {activeSplit.operation_mode === 'stitch_and_split' ||
+                  activeSplit.source_page_ids.length > 0 ||
+                  activeSplit.operation_mode === 'single_image' ? (
+                    <div className="space-y-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-[#8B97A8]">
+                          Chapter Sequence Placement
+                        </label>
+                        <select
+                          value={placementMode}
+                          onChange={(e) => {
+                            const next = e.target.value as SequencePlacementMode;
+                            setPlacementMode(next);
+                            if (next !== 'replace_selected') {
+                              setDeleteOriginalAssets(false);
+                            }
+                          }}
+                          className="h-7 w-full rounded border border-[#222A36] bg-[#0B0E14] px-2 text-xs text-[#E6EDF3]"
+                        >
+                          <option value="replace_selected">
+                            Replace selected pages in sequence
+                          </option>
+                          <option value="insert_before">Insert before selected pages</option>
+                          <option value="insert_after">Insert after selected pages</option>
+                          <option value="append_end">Append at end of chapter</option>
+                        </select>
+                      </div>
+
+                      <div
+                        className={`rounded border p-2 text-xs transition-colors ${
+                          willDeleteOriginals
+                            ? 'border-[#F59E0B]/45 bg-[#F59E0B]/10'
+                            : 'border-[#1E2532] bg-[#0B0E14]'
+                        }`}
+                      >
+                        <label className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={willDeleteOriginals}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              if (checked && placementMode !== 'replace_selected') {
+                                setPlacementMode('replace_selected');
+                              }
+                              setDeleteOriginalAssets(checked);
+                            }}
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#F59E0B]"
+                          />
+                          <span className="leading-snug text-[#E6EDF3]">
+                            <span className="font-medium">
+                              Replace &amp; delete original image(s)
+                            </span>
+                            <span className="mt-0.5 block text-[11px] text-[#8B97A8]">
+                              {willDeleteOriginals
+                                ? `Deletes ${Math.max(1, activeSplit.source_page_ids.length)} source file(s) only after new pages save.`
+                                : 'Off by default. Original files remain preserved.'}
+                            </span>
+                          </span>
+                        </label>
+                        {willDeleteOriginals ? (
+                          <div className="mt-1.5 flex items-start gap-1.5 rounded border border-[#DC2626]/40 bg-[#DC2626]/10 px-2 py-1 text-[11px] text-[#FCA5A5]">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>Permanent deletion cannot be undone.</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <Button
+                    variant={willDeleteOriginals ? 'danger' : 'primary'}
+                    size="xs"
+                    className="w-full"
+                    disabled={executing || segments.length === 0}
+                    onClick={() => setConfirmExecuteOpen(true)}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>
+                      {willDeleteOriginals
+                        ? `Replace & Delete Originals (${segments.length})`
+                        : `Confirm & Generate (${segments.length} Pages)`}
+                    </span>
+                  </Button>
+                </div>
               </div>
-            </div>
-          </div>
+            </aside>
+          ) : null}
         </div>
       ) : null}
+
+      {/* Unified Bottom Status Bar */}
+      <WorkspaceStatusBar
+        left={
+          stage === 'stitch' ? (
+            <>
+              <span>Stage 1 · Select &amp; Stitch</span>
+              <span className="text-[#2D3748]">·</span>
+              <span className="font-mono-tabular text-[#C9D3DF]">
+                {stitchEstimate.count} / {pages.length} selected
+              </span>
+              <span className="text-[#2D3748]">·</span>
+              <span className="font-mono-tabular">
+                Est. {stitchEstimate.width} × {stitchEstimate.height}px
+              </span>
+            </>
+          ) : activeSplit ? (
+            <>
+              <span>Stage 2 · Split Image</span>
+              <span className="text-[#2D3748]">·</span>
+              <span className="font-mono-tabular text-[#C9D3DF]">
+                {activeSplit.image_width} × {activeSplit.image_height}px
+              </span>
+              <span className="text-[#2D3748]">·</span>
+              <span className="font-mono-tabular">
+                {cuts.length} cuts · {segments.length} pages
+              </span>
+              <span className="text-[#2D3748]">·</span>
+              <span className="font-mono-tabular">{Math.round(zoomScale * 100)}%</span>
+            </>
+          ) : null
+        }
+        right={
+          <span className="hidden md:inline text-[#6C7787]">
+            {stage === 'split'
+              ? 'Shift+Click add cut · Drag cut line to adjust · Ctrl+Z/Y undo/redo'
+              : 'Originals stay untouched until you confirm split generation'}
+          </span>
+        }
+      />
 
       {/* Individual Resulting Page Zoom Modal */}
       <Modal

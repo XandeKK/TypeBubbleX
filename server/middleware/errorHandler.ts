@@ -1,4 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
+import multer from 'multer';
+import { ZodError } from 'zod';
 import type { ApiErrorDetail, ApiErrorResponse } from '../../shared/types/api.ts';
 
 export class AppError extends Error {
@@ -33,6 +35,44 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
       },
     };
     res.status(err.statusCode).json(payload);
+    return;
+  }
+
+  if (err instanceof ZodError) {
+    const details: ApiErrorDetail[] = err.issues.map((issue) => ({
+      field: issue.path.join('.'),
+      message: issue.message,
+    }));
+    const payload: ApiErrorResponse = {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Request validation failed.',
+        details,
+      },
+      meta: {
+        timestamp: new Date().toISOString(),
+      },
+    };
+    res.status(400).json(payload);
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    const isFileTooLarge = err.code === 'LIMIT_FILE_SIZE';
+    const payload: ApiErrorResponse = {
+      success: false,
+      error: {
+        code: isFileTooLarge ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR',
+        message: isFileTooLarge
+          ? 'Uploaded file exceeds the maximum allowed size.'
+          : err.message || 'File upload constraint violation.',
+      },
+      meta: {
+        timestamp: new Date().toISOString(),
+      },
+    };
+    res.status(isFileTooLarge ? 413 : 400).json(payload);
     return;
   }
 
@@ -72,7 +112,7 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     success: false,
     error: {
       code: 'INTERNAL_SERVER_ERROR',
-      message: err instanceof Error ? err.message : 'An unexpected internal error occurred.',
+      message: 'An unexpected internal error occurred.',
     },
     meta: {
       timestamp: new Date().toISOString(),

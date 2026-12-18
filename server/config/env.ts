@@ -33,5 +33,5 @@ export const env: ServerConfig = {
   modelsDir: path.resolve(dataDir, 'models'),
   backupsDir: path.resolve(dataDir, 'backups'),
   distDir: path.resolve(rootDir, 'dist'),
-  appVersion: '0.1.0-phase1',
+  appVersion: '0.7.0',
 };

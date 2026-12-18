@@ -274,6 +274,10 @@ export class EditorEngine implements InputEngineHost {
 
   public loadDocument(data: EditorDocumentData, resetHistory = true): void {
     if (this.destroyed) return;
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
     this.loadGeneration += 1;
     this.mutationVersion = 0;
     clearMaskBufferCache();

@@ -14,6 +14,8 @@ const ALLOWED_IMAGE_MIME = new Set([
   'image/avif',
 ]);
 
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
+
 export const uploadImageMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -23,13 +25,24 @@ export const uploadImageMiddleware = multer({
   fileFilter: (_req, file, cb) => {
     const extMatch = /\.([a-z0-9]+)$/i.exec(file.originalname || '');
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
-    const validExt = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
-    if (!ALLOWED_IMAGE_MIME.has(file.mimetype.toLowerCase()) && !validExt.has(ext)) {
+    const mime = (file.mimetype || '').toLowerCase().trim();
+
+    const hasValidExt = ALLOWED_IMAGE_EXTENSIONS.has(ext);
+    const hasValidMime = ALLOWED_IMAGE_MIME.has(mime);
+    const hasGenericBinaryMime = !mime || mime === 'application/octet-stream';
+
+    // Reject if a non-image extension is supplied, or if a non-image MIME (such as text/html or image/svg+xml) is supplied,
+    // or if neither a recognized image extension nor image MIME is present.
+    const allowed =
+      (hasValidExt && (hasValidMime || hasGenericBinaryMime)) ||
+      (!ext && hasValidMime);
+
+    if (!allowed) {
       cb(
         new AppError(
           400,
           'UNSUPPORTED_IMAGE_TYPE',
-          `Unsupported file type '${file.mimetype}'. Supported formats: PNG, JPG, JPEG, WebP.`
+          `Unsupported file type '${file.mimetype || ext || 'unknown'}'. Supported formats: PNG, JPG, JPEG, WebP, GIF, AVIF.`
         )
       );
       return;
@@ -50,8 +63,6 @@ export const uploadFontMiddleware = multer({
     const extMatch = /\.([a-z0-9]+)$/i.exec(file.originalname || '');
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
     if (!ALLOWED_FONT_IMPORT_EXTENSIONS.has(ext)) {
-      // Allow folder uploads to pass through so FontService can report ignored non-font files cleanly,
-      // unless it's clearly a disallowed huge non-font binary? Better: accept only font/zip here and filter folder files client-side + server-side.
       cb(
         new AppError(
           400,
@@ -85,12 +96,14 @@ export const uploadBackupArchiveMiddleware = multer({
   fileFilter: (_req, file, cb) => {
     const extMatch = /\.([a-z0-9]+)$/i.exec(file.originalname || '');
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '';
+    const mime = (file.mimetype || '').toLowerCase().trim();
     const allowedMime = new Set([
+      '',
       'application/zip',
       'application/x-zip-compressed',
       'application/octet-stream',
     ]);
-    if (ext !== '.zip' && !allowedMime.has(file.mimetype.toLowerCase())) {
+    if (ext !== '.zip' || !allowedMime.has(mime)) {
       cb(
         new AppError(
           400,

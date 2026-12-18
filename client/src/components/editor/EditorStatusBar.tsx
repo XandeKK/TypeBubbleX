@@ -40,10 +40,10 @@ export function EditorStatusBar({
   lastSavedAt,
 }: EditorStatusBarProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#222A36] bg-[#12161D] px-3 py-1.5 text-[11px] text-[#9AA5B4]">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="font-mono-tabular">
-          Canvas: {docWidth} × {docHeight} px
+    <div className="flex min-h-[28px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#1E2532] bg-[#11151C] px-3 py-1 text-[11px] text-[#8B97A8]">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span className="font-mono-tabular text-[#C9D3DF]">
+          {docWidth} × {docHeight}px
         </span>
         <span aria-hidden="true">·</span>
         <span className="font-mono-tabular">Zoom: {zoomPercent}%</span>

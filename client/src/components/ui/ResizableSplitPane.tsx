@@ -7,6 +7,7 @@ interface ResizableSplitPaneProps {
   minLeftPercent?: number;
   maxLeftPercent?: number;
   scrollPanes?: boolean;
+  seamless?: boolean;
   className?: string;
 }
 
@@ -17,6 +18,7 @@ export function ResizableSplitPane({
   minLeftPercent = 24,
   maxLeftPercent = 72,
   scrollPanes = true,
+  seamless = false,
   className = '',
 }: ResizableSplitPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -64,9 +66,11 @@ export function ResizableSplitPane({
   return (
     <div
       ref={containerRef}
-      className={`flex flex-col lg:flex-row min-h-0 w-full overflow-hidden rounded-lg border border-[#222A36] bg-[#12161D] ${
-        dragging ? 'select-none' : ''
-      } ${className}`}
+      className={`flex flex-col lg:flex-row min-h-0 w-full overflow-hidden ${
+        seamless
+          ? 'flex-1 bg-[#090B0F]'
+          : 'rounded-lg border border-[#222A36] bg-[#12161D]'
+      } ${dragging ? 'select-none' : ''} ${className}`}
     >
       <div
         className={`min-w-0 min-h-0 lg:h-full ${
@@ -87,15 +91,21 @@ export function ResizableSplitPane({
         tabIndex={0}
         onPointerDown={() => setDragging(true)}
         onKeyDown={handleKeyDown}
-        className={`hidden lg:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-x border-[#222A36] transition-colors focus-visible:outline-2 focus-visible:outline-[#3B82F6] ${
-          dragging ? 'bg-[#3B82F6]/30' : 'bg-[#0B0D11] hover:bg-[#1D2430]'
+        className={`hidden lg:flex shrink-0 cursor-col-resize items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-[#3B82F6] ${
+          seamless
+            ? dragging
+              ? 'w-1 bg-[#3B82F6]'
+              : 'w-1 bg-[#1E2532] hover:bg-[#3B82F6]/80'
+            : dragging
+              ? 'w-1.5 border-x border-[#222A36] bg-[#3B82F6]/30'
+              : 'w-1.5 border-x border-[#222A36] bg-[#0B0D11] hover:bg-[#1D2430]'
         }`}
       >
-        <div className="h-8 w-0.5 rounded-full bg-[#364256]" />
+        {!seamless ? <div className="h-8 w-0.5 rounded-full bg-[#364256]" /> : null}
       </div>
 
       <div
-        className={`min-w-0 min-h-0 flex-1 border-t border-[#222A36] lg:border-t-0 lg:h-full ${
+        className={`min-w-0 min-h-0 flex-1 border-t border-[#1E2532] lg:border-t-0 lg:h-full ${
           scrollPanes ? 'overflow-y-auto' : 'flex flex-col overflow-hidden'
         }`}
       >

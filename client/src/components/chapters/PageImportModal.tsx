@@ -384,7 +384,6 @@ export function PageImportModal({
             <input
               ref={folderInputRef}
               type="file"
-              // @ts-expect-error webkitdirectory is supported in Chromium/Firefox/Safari
               webkitdirectory=""
               multiple
               className="hidden"

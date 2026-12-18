@@ -246,11 +246,11 @@ export class FileStorageService {
     if (path.isAbsolute(trimmed)) {
       return path.resolve(trimmed);
     }
-    const fromDataModels = path.resolve(env.modelsDir, trimmed);
+    const fromDataModels = this.resolveSafePath(env.modelsDir, trimmed);
     if (fs.existsSync(fromDataModels)) {
       return fromDataModels;
     }
-    return path.resolve(env.rootDir, trimmed);
+    return this.resolveSafePath(env.rootDir, trimmed);
   }
 
   public resolveStorageFilePath(relativePath: string): string {

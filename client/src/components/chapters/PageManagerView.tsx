@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Languages,
   Layers,
+  PanelRight,
   Scissors,
   Sparkles,
   SquareCheck,
@@ -23,6 +24,7 @@ import {
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { PAGE_STATUS_LABELS } from '../../../../shared/constants/domain.ts';
 import type { PageBackgroundVersion } from '../../../../shared/types/editor.ts';
 import type { PageDetail } from '../../../../shared/types/project.ts';
 import type { RecoverableAssetItem } from '../../../../shared/types/storage.ts';
@@ -30,6 +32,16 @@ import { dataService } from '../../services/httpDataService.ts';
 import { Button } from '../ui/Button.tsx';
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx';
 import { Modal } from '../ui/Modal.tsx';
+import {
+  ToolbarDivider,
+  ToolbarIconButton,
+  ToolbarSegmentedControl,
+  WorkspaceEmptyState,
+  WorkspacePanelHeader,
+  WorkspaceStatusBar,
+  WorkspaceToolbar,
+  type WorkspaceSaveStatus,
+} from './workspace/ChapterWorkspacePrimitives.tsx';
 
 interface PageManagerViewProps {
   projectId: string;
@@ -37,6 +49,7 @@ interface PageManagerViewProps {
   pages: PageDetail[];
   selectedPageIds: string[];
   onSelectedPageIdsChange: (ids: string[]) => void;
+  onSaveStatusChange?: (status: WorkspaceSaveStatus | null) => void;
   onImportPages: () => void;
   onOpenStitchAndSplit: (pageIds: string[]) => void;
   onOpenMergeSelected: (pageIds: string[]) => void;
@@ -50,8 +63,8 @@ interface PageManagerViewProps {
 type ThumbnailDensity = 'sm' | 'md' | 'lg';
 
 const DENSITY_GRID_CLASS: Record<ThumbnailDensity, string> = {
-  sm: 'grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-7 xl:grid-cols-8 gap-2.5',
-  md: 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5',
+  sm: 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2.5',
+  md: 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3',
   lg: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4',
 };
 
@@ -67,6 +80,7 @@ export function PageManagerView({
   pages,
   selectedPageIds,
   onSelectedPageIdsChange,
+  onSaveStatusChange,
   onImportPages,
   onOpenStitchAndSplit,
   onOpenMergeSelected,
@@ -79,6 +93,7 @@ export function PageManagerView({
   const [anchorPageId, setAnchorPageId] = useState<string | null>(null);
   const [density, setDensity] = useState<ThumbnailDensity>('md');
   const [thumbMode, setThumbMode] = useState<'edited' | 'clean' | 'original'>('edited');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
 
   // Optimistic drag-and-drop reorder state
   const [optimisticOrderIds, setOptimisticOrderIds] = useState<string[] | null>(null);
@@ -101,11 +116,24 @@ export function PageManagerView({
   const [recoverModalOpen, setRecoverModalOpen] = useState(false);
   const [restoringAssetId, setRestoringAssetId] = useState<string | null>(null);
   const [selectedRecoverableIds, setSelectedRecoverableIds] = useState<string[]>([]);
-  const [confirmDeleteAssets, setConfirmDeleteAssets] = useState<RecoverableAssetItem[] | null>(null);
+  const [confirmDeleteAssets, setConfirmDeleteAssets] = useState<RecoverableAssetItem[] | null>(
+    null
+  );
   const [deletingAssets, setDeletingAssets] = useState(false);
   const [recoverFeedback, setRecoverFeedback] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!onSaveStatusChange) return;
+    if (savingOrder) {
+      onSaveStatusChange({ tone: 'saving', label: 'Saving order...' });
+    } else if (removingPages) {
+      onSaveStatusChange({ tone: 'saving', label: 'Removing pages...' });
+    } else {
+      onSaveStatusChange(null);
+    }
+  }, [savingOrder, removingPages, onSaveStatusChange]);
 
   const displayPages = useMemo(() => {
     if (!optimisticOrderIds) return pages;
@@ -436,454 +464,712 @@ export function PageManagerView({
     return () => window.removeEventListener('keydown', onKey);
   }, [previewPage, previewIdx, displayPages]);
 
+  const cleanedCount = useMemo(
+    () =>
+      displayPages.filter(
+        (p) =>
+          p.cleaning_summary?.status === 'clean_approved' ||
+          p.cleaning_summary?.status === 'clean_available'
+      ).length,
+    [displayPages]
+  );
+
+  const editedCount = useMemo(
+    () => displayPages.filter((p) => Boolean(p.edited_asset_id)).length,
+    [displayPages]
+  );
+
+  const primarySelectedIndex = useMemo(() => {
+    if (!primarySelectedPage) return -1;
+    return displayPages.findIndex((p) => p.id === primarySelectedPage.id);
+  }, [displayPages, primarySelectedPage]);
+
+  const resolveThumbUrl = (page: PageDetail) => {
+    const cleanAssetId =
+      page.cleaning_summary?.approved_clean_asset_id ??
+      page.cleaning_summary?.latest_clean_asset_id ??
+      null;
+    const thumbAssetId =
+      thumbMode === 'original'
+        ? page.original_asset_id
+        : thumbMode === 'clean'
+          ? (cleanAssetId ?? page.original_asset_id)
+          : (page.edited_asset_id ?? cleanAssetId ?? page.original_asset_id);
+    return dataService.getAssetUrl(thumbAssetId);
+  };
+
   return (
-    <div className="space-y-4">
-      {/* Contextual Visual Page Manager Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#222A36] bg-[#12161D] p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" size="sm" onClick={onImportPages}>
-            <Upload className="h-3.5 w-3.5" />
-            <span>Import Pages</span>
-          </Button>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
+      {/* Unified Contextual Toolbar */}
+      <WorkspaceToolbar
+        left={
+          <>
+            <Button variant="primary" size="xs" onClick={onImportPages}>
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Pages</span>
+            </Button>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={displayPages.length === 0}
-            onClick={() =>
-              onOpenStitchAndSplit(
-                orderedSelectedIds.length > 0
-                  ? orderedSelectedIds
-                  : displayPages.map((p) => p.id)
-              )
-            }
-          >
-            <Scissors className="h-3.5 w-3.5" />
-            <span>
-              Stitch & Split
-              {orderedSelectedIds.length > 0 ? ` (${orderedSelectedIds.length})` : ''}
-            </span>
-          </Button>
+            <ToolbarDivider />
 
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={orderedSelectedIds.length < 2}
-            onClick={() => onOpenMergeSelected(orderedSelectedIds)}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>
-              Merge Selected{orderedSelectedIds.length >= 2 ? ` (${orderedSelectedIds.length})` : ''}
-            </span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={orderedSelectedIds.length === 0}
-            onClick={() => setPreviewPageId(orderedSelectedIds[0] ?? null)}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span>Preview</span>
-          </Button>
-
-          {onOpenPageInCleaning ? (
             <Button
               variant="secondary"
-              size="sm"
+              size="xs"
               disabled={displayPages.length === 0}
               onClick={() =>
-                onOpenPageInCleaning(orderedSelectedIds[0] ?? displayPages[0]?.id ?? '')
+                onOpenStitchAndSplit(
+                  orderedSelectedIds.length > 0
+                    ? orderedSelectedIds
+                    : displayPages.map((p) => p.id)
+                )
               }
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Clean Page</span>
+              <Scissors className="h-3.5 w-3.5" />
+              <span>
+                Stitch &amp; Split
+                {orderedSelectedIds.length > 0 ? ` (${orderedSelectedIds.length})` : ''}
+              </span>
             </Button>
-          ) : null}
 
-          {onOpenExternalCleanImport ? (
             <Button
               variant="secondary"
-              size="sm"
-              disabled={displayPages.length === 0}
-              onClick={() => onOpenExternalCleanImport(orderedSelectedIds[0] ?? null)}
+              size="xs"
+              disabled={orderedSelectedIds.length < 2}
+              onClick={() => onOpenMergeSelected(orderedSelectedIds)}
             >
-              <Upload className="h-3.5 w-3.5" />
-              <span>Import Cleaned</span>
+              <Layers className="h-3.5 w-3.5" />
+              <span>
+                Merge{orderedSelectedIds.length >= 2 ? ` (${orderedSelectedIds.length})` : ''}
+              </span>
             </Button>
-          ) : null}
 
-          {primarySelectedPage ? (
-            primarySelectedPage.cleaning_summary?.approved_clean_asset_id ? (
-              <div className="inline-flex items-center rounded border border-[#22C55E]/35 bg-[#0B0D11] p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'clean')}
-                  title="Open in Typeset Editor using the Approved Clean page background"
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-[#86EFAC] hover:bg-[#166534]/35"
-                >
-                  <ImageIcon className="h-3 w-3" />
-                  <span>Typeset (Clean)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'original')}
-                  title="Open in Typeset Editor using the Original page background"
-                  className="rounded px-2 py-1 text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3]"
-                >
-                  Original
-                </button>
-              </div>
-            ) : (
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={orderedSelectedIds.length === 0}
+              onClick={() => setPreviewPageId(orderedSelectedIds[0] ?? null)}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>Preview</span>
+            </Button>
+
+            {onOpenPageInCleaning ? (
               <Button
                 variant="secondary"
-                size="sm"
-                onClick={() => onOpenPageInEditor(primarySelectedPage.id)}
+                size="xs"
+                disabled={displayPages.length === 0}
+                onClick={() =>
+                  onOpenPageInCleaning(orderedSelectedIds[0] ?? displayPages[0]?.id ?? '')
+                }
               >
-                <ImageIcon className="h-3.5 w-3.5" />
-                <span>Typeset Editor</span>
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Clean</span>
               </Button>
-            )
-          ) : null}
+            ) : null}
 
-          <Button
-            variant="danger"
-            size="sm"
-            disabled={orderedSelectedIds.length === 0}
-            onClick={() => setConfirmRemoveOpen(true)}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Delete from Chapter</span>
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded border border-[#222A36] bg-[#0B0D11] px-2.5 py-1 font-mono-tabular text-xs text-[#9AA5B4]">
-            <strong className="text-[#E6EDF3]">{selectedPageIds.length}</strong> / {displayPages.length} selected
-            {savingOrder ? ' · Saving order...' : ''}
-          </span>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={displayPages.length === 0 || selectedPageIds.length === displayPages.length}
-            onClick={handleSelectAll}
-          >
-            <SquareCheck className="h-3.5 w-3.5" />
-            <span>Select All</span>
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={selectedPageIds.length === 0}
-            onClick={handleDeselectAll}
-          >
-            <SquareDashed className="h-3.5 w-3.5" />
-            <span>Deselect All</span>
-          </Button>
-
-          {recoverableAssets.length > 0 ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setRecoverModalOpen(true)}
-            >
-              <ArchiveRestore className="h-3.5 w-3.5 text-[#F59E0B]" />
-              <span>Recover Assets ({recoverableAssets.length})</span>
-            </Button>
-          ) : null}
-
-          <div className="flex items-center rounded border border-[#222A36] bg-[#0B0D11] p-0.5 text-[11px]">
-            {(['sm', 'md', 'lg'] as const).map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setDensity(d)}
-                className={`rounded px-2 py-1 uppercase font-mono-tabular ${
-                  density === d
-                    ? 'bg-[#1D2430] text-[#E6EDF3]'
-                    : 'text-[#6C7787] hover:text-[#E6EDF3]'
-                }`}
+            {onOpenExternalCleanImport ? (
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={displayPages.length === 0}
+                onClick={() => onOpenExternalCleanImport(orderedSelectedIds[0] ?? null)}
               >
-                {d}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Cleaned</span>
+              </Button>
+            ) : null}
+
+            {primarySelectedPage ? (
+              primarySelectedPage.cleaning_summary?.approved_clean_asset_id ? (
+                <div className="inline-flex h-7 items-center rounded border border-[#22C55E]/35 bg-[#0B0E14] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'clean')}
+                    title="Open in Image Editor using the Approved Clean background"
+                    className="inline-flex h-full items-center gap-1 rounded-sm px-2 font-medium text-[#86EFAC] transition-colors hover:bg-[#166534]/35"
+                  >
+                    <ImageIcon className="h-3 w-3" />
+                    <span>Typeset (Clean)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'original')}
+                    title="Open in Image Editor using the Original background"
+                    className="h-full rounded-sm px-2 text-[#8B97A8] transition-colors hover:bg-[#1A212D] hover:text-[#E6EDF3]"
+                  >
+                    Original
+                  </button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => onOpenPageInEditor(primarySelectedPage.id)}
+                >
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Typeset</span>
+                </Button>
+              )
+            ) : null}
+
+            <Button
+              variant="danger"
+              size="xs"
+              disabled={orderedSelectedIds.length === 0}
+              onClick={() => setConfirmRemoveOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Remove</span>
+            </Button>
+          </>
+        }
+        right={
+          <>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={
+                displayPages.length === 0 || selectedPageIds.length === displayPages.length
+              }
+              onClick={handleSelectAll}
+            >
+              <SquareCheck className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Select All</span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={selectedPageIds.length === 0}
+              onClick={handleDeselectAll}
+            >
+              <SquareDashed className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Deselect</span>
+            </Button>
+
+            {recoverableAssets.length > 0 ? (
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => setRecoverModalOpen(true)}
+              >
+                <ArchiveRestore className="h-3.5 w-3.5 text-[#F59E0B]" />
+                <span>Recover ({recoverableAssets.length})</span>
+              </Button>
+            ) : null}
+
+            <ToolbarDivider />
+
+            <ToolbarSegmentedControl<'original' | 'clean' | 'edited'>
+              ariaLabel="Thumbnail preview version"
+              value={thumbMode}
+              onChange={setThumbMode}
+              options={[
+                { id: 'original', label: 'Original' },
+                { id: 'clean', label: 'Clean' },
+                { id: 'edited', label: 'Edited' },
+              ]}
+            />
+
+            <ToolbarSegmentedControl<ThumbnailDensity>
+              ariaLabel="Thumbnail size"
+              value={density}
+              onChange={setDensity}
+              options={[
+                { id: 'sm', label: 'S' },
+                { id: 'md', label: 'M' },
+                { id: 'lg', label: 'L' },
+              ]}
+            />
+
+            <ToolbarIconButton
+              active={inspectorOpen}
+              onClick={() => setInspectorOpen((prev) => !prev)}
+              title={inspectorOpen ? 'Hide page inspector' : 'Show page inspector'}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </ToolbarIconButton>
+          </>
+        }
+      />
 
       {error ? (
-        <div className="rounded-md border border-[#DC2626]/40 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#FCA5A5]">
+        <div className="shrink-0 border-b border-[#DC2626]/35 bg-[#DC2626]/10 px-3.5 py-1.5 text-xs text-[#FCA5A5]">
           {error}
         </div>
       ) : null}
 
-      {/* Selection & Drag Hint Bar */}
-      {displayPages.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9AA5B4] px-1">
-          <span>
-            Click to select · <strong className="text-[#E6EDF3]">Ctrl/Cmd+Click</strong> to multi-select ·{' '}
-            <strong className="text-[#E6EDF3]">Shift+Click</strong> for range ·{' '}
-            <strong className="text-[#E6EDF3]">Drag thumbnails</strong> to reorder single or selected pages
-          </span>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#6C7787]">Preview:</span>
-            <div className="flex items-center rounded border border-[#222A36] bg-[#0B0D11] p-0.5 text-[11px]">
-              {(
-                [
-                  { id: 'original', label: 'Original' },
-                  { id: 'clean', label: 'Clean' },
-                  { id: 'edited', label: 'Edited' },
-                ] as const
-              ).map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() => setThumbMode(mode.id)}
-                  className={`rounded px-2 py-0.5 whitespace-nowrap transition-colors ${
-                    thumbMode === mode.id
-                      ? 'bg-[#1D2430] text-[#E6EDF3]'
-                      : 'text-[#6C7787] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Thumbnail Grid */}
-      {displayPages.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-[#222A36] bg-[#12161D] px-6 py-16 text-center">
-          <Grid2x2 className="h-9 w-9 text-[#6C7787]" />
-          <h2 className="mt-3 font-display text-base font-semibold text-[#E6EDF3]">
-            Chapter has no active pages
-          </h2>
-          <p className="mt-1 max-w-md text-xs text-[#9AA5B4]">
-            Import page images (PNG, JPG, JPEG, WebP) or recover previously removed page assets.
-          </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            <Button variant="primary" size="sm" onClick={onImportPages}>
-              <Upload className="h-3.5 w-3.5" />
-              <span>Import Pages</span>
-            </Button>
-            {recoverableAssets.length > 0 ? (
-              <Button variant="secondary" size="sm" onClick={() => setRecoverModalOpen(true)}>
-                <ArchiveRestore className="h-3.5 w-3.5" />
-                <span>Recover Assets ({recoverableAssets.length})</span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      ) : (
-        <div className={`grid ${DENSITY_GRID_CLASS[density]}`}>
-          {displayPages.map((page, index) => {
-            const isSelected = selectedSet.has(page.id);
-            const isDragging = draggingPageIds.includes(page.id);
-            const showDropBefore =
-              dropIndicator?.targetPageId === page.id && dropIndicator.position === 'before';
-            const showDropAfter =
-              dropIndicator?.targetPageId === page.id && dropIndicator.position === 'after';
-
-            const cleanAssetId =
-              page.cleaning_summary?.approved_clean_asset_id ??
-              page.cleaning_summary?.latest_clean_asset_id ??
-              null;
-            const thumbAssetId =
-              thumbMode === 'original'
-                ? page.original_asset_id
-                : thumbMode === 'clean'
-                  ? (cleanAssetId ?? page.original_asset_id)
-                  : (page.edited_asset_id ?? cleanAssetId ?? page.original_asset_id);
-            const thumbUrl = dataService.getAssetUrl(thumbAssetId);
-            const cleaningStatus = page.cleaning_summary?.status ?? 'original_only';
-            const cleaningLabel =
-              cleaningStatus === 'clean_approved'
-                ? 'Clean approved'
-                : cleaningStatus === 'clean_available'
-                  ? 'Clean available'
-                  : cleaningStatus === 'inpainting_in_progress'
-                    ? 'Inpainting...'
-                    : cleaningStatus === 'mask_available'
-                      ? 'Mask available'
-                      : cleaningStatus === 'detection_available'
-                        ? 'Detection available'
-                        : 'Original only';
-            const cleaningTextColor =
-              cleaningStatus === 'clean_approved'
-                ? 'text-[#86EFAC]'
-                : cleaningStatus === 'clean_available'
-                  ? 'text-[#93C5FD]'
-                  : cleaningStatus === 'inpainting_in_progress'
-                    ? 'text-[#D8B4FE]'
-                    : cleaningStatus === 'mask_available'
-                      ? 'text-[#FDE68A]'
-                      : cleaningStatus === 'detection_available'
-                        ? 'text-[#67E8F9]'
-                        : 'text-[#6C7787]';
-
-            return (
-              <div
-                key={page.id}
-                draggable
-                onClick={(e) => handleThumbnailClick(page, e)}
-                onDoubleClick={() => setPreviewPageId(page.id)}
-                onDragStart={(e) => handleDragStart(page, e)}
-                onDragEnd={() => {
-                  setDraggingPageIds([]);
-                  setDropIndicator(null);
-                }}
-                onDragOver={(e) => handleDragOverThumbnail(page, e)}
-                onDrop={(e) => void handleDropOnThumbnail(page, e)}
-                className={`group relative flex flex-col overflow-hidden rounded-lg border bg-[#12161D] transition-all cursor-grab active:cursor-grabbing select-none ${
-                  isSelected
-                    ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/35 bg-[#151C28]'
-                    : 'border-[#222A36] hover:border-[#374357]'
-                } ${isDragging ? 'opacity-45 scale-[0.98]' : ''}`}
-              >
-                {/* Drop insertion indicators */}
-                {showDropBefore ? (
-                  <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-1 bg-[#3B82F6] shadow-[0_0_12px_#3B82F6]" />
-                ) : null}
-                {showDropAfter ? (
-                  <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-1 bg-[#3B82F6] shadow-[0_0_12px_#3B82F6]" />
-                ) : null}
-
-                {/* Thumbnail Image */}
-                <div
-                  className={`relative flex w-full items-center justify-center overflow-hidden bg-[#0B0D11] ${DENSITY_HEIGHT_CLASS[density]}`}
-                >
-                  {thumbUrl ? (
-                    <img
-                      src={thumbUrl}
-                      alt={`Page ${index + 1}`}
-                      loading="lazy"
-                      draggable={false}
-                      className="h-full w-full object-contain pointer-events-none"
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center px-3 text-center">
-                      <ImageIcon className="h-7 w-7 text-[#4B5563]" />
-                      <span className="mt-1.5 text-[10px] font-medium text-[#9AA5B4]">
-                        Image removed
-                      </span>
-                      <span className="mt-0.5 text-[9px] text-[#6C7787]">
-                        Translations preserved
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Top-left Page Number */}
-                  <div className="absolute left-2 top-2 rounded bg-[#0B0D11]/90 px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold text-[#E6EDF3] border border-[#222A36]">
-                    #{index + 1}
-                  </div>
-
-                  {/* Top-right Selection Checkbox */}
-                  <div
-                    className={`absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded border transition-colors ${
-                      isSelected
-                        ? 'border-[#3B82F6] bg-[#3B82F6] text-white'
-                        : 'border-[#374357] bg-[#0B0D11]/85 text-transparent group-hover:border-[#9AA5B4]'
-                    }`}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                  </div>
-
-                  {page.edited_asset_id ? (
-                    <div className="absolute bottom-2 left-2 rounded bg-[#22C55E]/20 border border-[#22C55E]/40 px-1.5 py-0.5 text-[10px] font-medium text-[#86EFAC]">
-                      Edited
-                    </div>
+      {/* Main Workspace + Contextual Right Inspector */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-y-auto bg-[#090B0F] p-4">
+          {displayPages.length === 0 ? (
+            <WorkspaceEmptyState
+              icon={<Grid2x2 className="h-5 w-5" />}
+              title="Chapter has no active pages"
+              description="Import page images (PNG, JPG, JPEG, WebP) or recover previously removed page assets."
+              actions={
+                <>
+                  <Button variant="primary" size="sm" onClick={onImportPages}>
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Import Pages</span>
+                  </Button>
+                  {recoverableAssets.length > 0 ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setRecoverModalOpen(true)}
+                    >
+                      <ArchiveRestore className="h-3.5 w-3.5" />
+                      <span>Recover Assets ({recoverableAssets.length})</span>
+                    </Button>
                   ) : null}
+                </>
+              }
+            />
+          ) : (
+            <div className={`grid ${DENSITY_GRID_CLASS[density]}`}>
+              {displayPages.map((page, index) => {
+                const isSelected = selectedSet.has(page.id);
+                const isDragging = draggingPageIds.includes(page.id);
+                const showDropBefore =
+                  dropIndicator?.targetPageId === page.id && dropIndicator.position === 'before';
+                const showDropAfter =
+                  dropIndicator?.targetPageId === page.id && dropIndicator.position === 'after';
 
-                  {/* Hover Quick Actions */}
-                  <div className="absolute bottom-2 right-2 hidden items-center gap-1 group-hover:flex">
-                    <button
-                      type="button"
-                      title="Preview larger"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setPreviewPageId(page.id);
-                      }}
-                      className="rounded border border-[#2B3544] bg-[#0B0D11]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
+                const thumbUrl = resolveThumbUrl(page);
+                const cleaningStatus = page.cleaning_summary?.status ?? 'original_only';
+                const cleaningLabel =
+                  cleaningStatus === 'clean_approved'
+                    ? 'Clean approved'
+                    : cleaningStatus === 'clean_available'
+                      ? 'Clean available'
+                      : cleaningStatus === 'inpainting_in_progress'
+                        ? 'Inpainting...'
+                        : cleaningStatus === 'mask_available'
+                          ? 'Mask ready'
+                          : cleaningStatus === 'detection_available'
+                            ? 'Detected'
+                            : 'Original';
+                const cleaningTextColor =
+                  cleaningStatus === 'clean_approved'
+                    ? 'text-[#86EFAC]'
+                    : cleaningStatus === 'clean_available'
+                      ? 'text-[#93C5FD]'
+                      : cleaningStatus === 'inpainting_in_progress'
+                        ? 'text-[#D8B4FE]'
+                        : cleaningStatus === 'mask_available'
+                          ? 'text-[#FDE68A]'
+                          : cleaningStatus === 'detection_available'
+                            ? 'text-[#67E8F9]'
+                            : 'text-[#6C7787]';
+
+                return (
+                  <div
+                    key={page.id}
+                    draggable
+                    onClick={(e) => handleThumbnailClick(page, e)}
+                    onDoubleClick={() => setPreviewPageId(page.id)}
+                    onDragStart={(e) => handleDragStart(page, e)}
+                    onDragEnd={() => {
+                      setDraggingPageIds([]);
+                      setDropIndicator(null);
+                    }}
+                    onDragOver={(e) => handleDragOverThumbnail(page, e)}
+                    onDrop={(e) => void handleDropOnThumbnail(page, e)}
+                    className={`group relative flex flex-col overflow-hidden rounded border bg-[#12161D] transition-all cursor-grab active:cursor-grabbing select-none ${
+                      isSelected
+                        ? 'border-[#3B82F6] ring-1 ring-[#3B82F6]/45 bg-[#151D2B]'
+                        : 'border-[#1E2532] hover:border-[#323E52]'
+                    } ${isDragging ? 'opacity-45 scale-[0.98]' : ''}`}
+                  >
+                    {/* Drop insertion indicators */}
+                    {showDropBefore ? (
+                      <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-1 bg-[#3B82F6] shadow-[0_0_10px_#3B82F6]" />
+                    ) : null}
+                    {showDropAfter ? (
+                      <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-1 bg-[#3B82F6] shadow-[0_0_10px_#3B82F6]" />
+                    ) : null}
+
+                    {/* Thumbnail Image */}
+                    <div
+                      className={`relative flex w-full items-center justify-center overflow-hidden bg-[#0B0E14] ${DENSITY_HEIGHT_CLASS[density]}`}
                     >
-                      <Eye className="h-3 w-3" />
-                    </button>
-                    {onOpenPageInCleaning ? (
-                      <button
-                        type="button"
-                        title="Open in Cleaning Workspace"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenPageInCleaning(page.id);
-                        }}
-                        className="rounded border border-[#2B3544] bg-[#0B0D11]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={`Page ${index + 1}`}
+                          loading="lazy"
+                          draggable={false}
+                          className="h-full w-full object-contain pointer-events-none"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center px-3 text-center">
+                          <ImageIcon className="h-6 w-6 text-[#4B5563]" />
+                          <span className="mt-1.5 text-[10px] font-medium text-[#8B97A8]">
+                            Image removed
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Top-left Page Number */}
+                      <div className="absolute left-1.5 top-1.5 rounded bg-[#090B0F]/88 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#E6EDF3]">
+                        #{index + 1}
+                      </div>
+
+                      {/* Top-right Selection Checkbox */}
+                      <div
+                        className={`absolute right-1.5 top-1.5 flex h-4.5 w-4.5 items-center justify-center rounded border transition-colors ${
+                          isSelected
+                            ? 'border-[#3B82F6] bg-[#3B82F6] text-white'
+                            : 'border-[#374357] bg-[#090B0F]/80 text-transparent group-hover:border-[#8B97A8]'
+                        }`}
                       >
-                        <Sparkles className="h-3 w-3" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      title="Open in Translation"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenPageInTranslation(page.id);
-                      }}
-                      className="rounded border border-[#2B3544] bg-[#0B0D11]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
-                    >
-                      <Languages className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      title={
-                        page.cleaning_summary?.approved_clean_asset_id
-                          ? 'Open in Typeset Editor (Approved Clean)'
-                          : 'Open in Typeset Editor'
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenPageInEditor(
-                          page.id,
-                          page.cleaning_summary?.approved_clean_asset_id ? 'clean' : undefined
-                        );
-                      }}
-                      className={`rounded border bg-[#0B0D11]/95 p-1 hover:border-[#3B82F6] ${
-                        page.cleaning_summary?.approved_clean_asset_id
-                          ? 'border-[#22C55E]/50 text-[#86EFAC]'
-                          : 'border-[#2B3544] text-[#E6EDF3]'
-                      }`}
-                    >
-                      <ImageIcon className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
+                        <Check className="h-3 w-3" />
+                      </div>
 
-                {/* Metadata Footer */}
-                <div className="space-y-0.5 border-t border-[#222A36] px-2.5 py-1.5 text-[11px]">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate font-mono-tabular text-[#9AA5B4]">
-                      {page.width ?? '?'}×{page.height ?? '?'}
-                    </span>
-                    <span className="capitalize text-[10px] text-[#9AA5B4]">{page.status}</span>
+                      {/* Hover Quick Actions */}
+                      <div className="absolute bottom-1.5 right-1.5 hidden items-center gap-1 group-hover:flex">
+                        <button
+                          type="button"
+                          title="Preview larger"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewPageId(page.id);
+                          }}
+                          className="rounded border border-[#2B3544] bg-[#0B0E14]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
+                        >
+                          <Eye className="h-3 w-3" />
+                        </button>
+                        {onOpenPageInCleaning ? (
+                          <button
+                            type="button"
+                            title="Open in Cleaning"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenPageInCleaning(page.id);
+                            }}
+                            className="rounded border border-[#2B3544] bg-[#0B0E14]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          title="Open in Translation"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenPageInTranslation(page.id);
+                          }}
+                          className="rounded border border-[#2B3544] bg-[#0B0E14]/95 p-1 text-[#E6EDF3] hover:border-[#3B82F6]"
+                        >
+                          <Languages className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title={
+                            page.cleaning_summary?.approved_clean_asset_id
+                              ? 'Open in Image Editor (Approved Clean)'
+                              : 'Open in Image Editor'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenPageInEditor(
+                              page.id,
+                              page.cleaning_summary?.approved_clean_asset_id ? 'clean' : undefined
+                            );
+                          }}
+                          className={`rounded border bg-[#0B0E14]/95 p-1 hover:border-[#3B82F6] ${
+                            page.cleaning_summary?.approved_clean_asset_id
+                              ? 'border-[#22C55E]/50 text-[#86EFAC]'
+                              : 'border-[#2B3544] text-[#E6EDF3]'
+                          }`}
+                        >
+                          <ImageIcon className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Metadata Footer */}
+                    <div className="space-y-0.5 border-t border-[#1E2532] px-2 py-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate font-mono-tabular text-[#8B97A8]">
+                          {page.width ?? '?'}×{page.height ?? '?'}
+                        </span>
+                        <span className="text-[10px] text-[#7B8797]">
+                          {page.edited_asset_id ? 'Edited' : PAGE_STATUS_LABELS[page.status]}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className={`truncate text-[10px] font-medium ${cleaningTextColor}`}>
+                          {cleaningLabel}
+                        </span>
+                        {page.cleaning_summary?.approved_clean_asset_id ? (
+                          <span className="shrink-0 text-[10px] text-[#86EFAC]">Clean</span>
+                        ) : null}
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span className={`truncate text-[10px] font-medium ${cleaningTextColor}`}>
-                      {cleaningLabel}
-                    </span>
-                    {page.cleaning_summary?.approved_clean_asset_id ? (
-                      <span className="shrink-0 font-mono-tabular text-[10px] text-[#86EFAC]">
-                        Clean ready
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Contextual Right Inspector */}
+        {inspectorOpen ? (
+          <aside className="flex w-[272px] shrink-0 flex-col border-l border-[#1E2532] bg-[#12161D]">
+            <WorkspacePanelHeader
+              title={
+                primarySelectedPage
+                  ? `Page #${primarySelectedIndex + 1}`
+                  : orderedSelectedIds.length > 1
+                    ? 'Selection'
+                    : 'Chapter Summary'
+              }
+              meta={
+                orderedSelectedIds.length > 0
+                  ? `${orderedSelectedIds.length} sel`
+                  : `${displayPages.length} pages`
+              }
+            />
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[#1E2532]">
+              {primarySelectedPage ? (
+                <>
+                  <div className="p-3">
+                    <div className="flex h-44 w-full items-center justify-center overflow-hidden rounded border border-[#1E2532] bg-[#090B0F]">
+                      {resolveThumbUrl(primarySelectedPage) ? (
+                        <img
+                          src={resolveThumbUrl(primarySelectedPage) ?? undefined}
+                          alt={`Page ${primarySelectedIndex + 1}`}
+                          className="h-full w-full object-contain"
+                        />
+                      ) : (
+                        <ImageIcon className="h-6 w-6 text-[#4B5563]" />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 p-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Dimensions</span>
+                      <span className="font-mono-tabular text-[#E6EDF3]">
+                        {primarySelectedPage.width ?? '?'} × {primarySelectedPage.height ?? '?'}px
                       </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Workflow Status</span>
+                      <span className="text-[#E6EDF3]">
+                        {PAGE_STATUS_LABELS[primarySelectedPage.status]}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Cleaning</span>
+                      <span className="text-[#E6EDF3]">
+                        {primarySelectedPage.cleaning_summary?.approved_clean_asset_id
+                          ? 'Approved Clean'
+                          : primarySelectedPage.cleaning_summary?.latest_clean_asset_id
+                            ? 'Clean Available'
+                            : 'Original Only'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Edited Output</span>
+                      <span
+                        className={
+                          primarySelectedPage.edited_asset_id ? 'text-[#86EFAC]' : 'text-[#6C7787]'
+                        }
+                      >
+                        {primarySelectedPage.edited_asset_id ? 'Saved' : 'Not yet'}
+                      </span>
+                    </div>
+                    {primarySelectedPage.original_asset?.file_name ? (
+                      <div className="pt-1">
+                        <div className="text-[10px] text-[#7B8797]">Source File</div>
+                        <div
+                          className="truncate font-mono-tabular text-[11px] text-[#C9D3DF]"
+                          title={primarySelectedPage.original_asset.file_name}
+                        >
+                          {primarySelectedPage.original_asset.file_name}
+                        </div>
+                      </div>
                     ) : null}
                   </div>
+
+                  <div className="space-y-1.5 p-3">
+                    <div className="text-[11px] font-medium text-[#8B97A8]">Open Page In</div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {onOpenPageInCleaning ? (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="justify-start"
+                          onClick={() => onOpenPageInCleaning(primarySelectedPage.id)}
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Cleaning Workspace</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        className="justify-start"
+                        onClick={() => onOpenPageInTranslation(primarySelectedPage.id)}
+                      >
+                        <Languages className="h-3.5 w-3.5" />
+                        <span>Translation Workspace</span>
+                      </Button>
+                      {primarySelectedPage.cleaning_summary?.approved_clean_asset_id ? (
+                        <>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            className="justify-start"
+                            onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'clean')}
+                          >
+                            <ImageIcon className="h-3.5 w-3.5" />
+                            <span>Image Editor (Approved Clean)</span>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            className="justify-start"
+                            onClick={() => onOpenPageInEditor(primarySelectedPage.id, 'original')}
+                          >
+                            <ImageIcon className="h-3.5 w-3.5" />
+                            <span>Image Editor (Original)</span>
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          className="justify-start"
+                          onClick={() => onOpenPageInEditor(primarySelectedPage.id)}
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          <span>Image Editor</span>
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="justify-start"
+                        onClick={() => setPreviewPageId(primarySelectedPage.id)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Inspect Full Size</span>
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              ) : orderedSelectedIds.length > 1 ? (
+                <div className="space-y-3 p-3 text-xs">
+                  <p className="text-[#8B97A8]">
+                    <strong className="font-mono-tabular text-[#E6EDF3]">
+                      {orderedSelectedIds.length}
+                    </strong>{' '}
+                    pages selected. Drag any selected thumbnail to move them together, or run a
+                    batch operation:
+                  </p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      className="justify-start"
+                      onClick={() => onOpenStitchAndSplit(orderedSelectedIds)}
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      <span>Send to Stitch &amp; Split</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      className="justify-start"
+                      onClick={() => onOpenMergeSelected(orderedSelectedIds)}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      <span>Merge Selected Pages</span>
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="xs"
+                      className="justify-start"
+                      onClick={() => setConfirmRemoveOpen(true)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remove from Chapter</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="justify-start"
+                      onClick={handleDeselectAll}
+                    >
+                      <SquareDashed className="h-3.5 w-3.5" />
+                      <span>Clear Selection</span>
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+              ) : (
+                <div className="space-y-3 p-3 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Active Pages</span>
+                      <span className="font-mono-tabular text-[#E6EDF3]">{displayPages.length}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Cleaned</span>
+                      <span className="font-mono-tabular text-[#E6EDF3]">
+                        {cleanedCount} / {displayPages.length}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Typeset / Edited</span>
+                      <span className="font-mono-tabular text-[#E6EDF3]">
+                        {editedCount} / {displayPages.length}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#7B8797]">Recoverable Assets</span>
+                      <span className="font-mono-tabular text-[#E6EDF3]">
+                        {recoverableAssets.length}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#7B8797]">
+                    Select a page to inspect its versions and launch Cleaning, Translation, or
+                    Image Editing. Drag thumbnails to reorder the chapter sequence.
+                  </p>
+                </div>
+              )}
+            </div>
+          </aside>
+        ) : null}
+      </div>
+
+      {/* Unified Bottom Status Bar */}
+      <WorkspaceStatusBar
+        left={
+          <>
+            <span className="font-mono-tabular text-[#C9D3DF]">
+              {selectedPageIds.length} / {displayPages.length} selected
+            </span>
+            {savingOrder ? (
+              <>
+                <span className="text-[#2D3748]">·</span>
+                <span className="text-[#93C5FD]">Saving page order...</span>
+              </>
+            ) : null}
+            <span className="text-[#2D3748]">·</span>
+            <span>Previewing {thumbMode}</span>
+          </>
+        }
+        right={
+          <span className="hidden md:inline text-[#6C7787]">
+            Click select · Ctrl/Cmd+Click multi · Shift+Click range · Drag to reorder
+          </span>
+        }
+      />
 
       {/* Large Page Preview Lightbox Modal */}
       <Modal

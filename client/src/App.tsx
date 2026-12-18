@@ -724,7 +724,13 @@ export default function App() {
           active tab, and selected page without reinitialization. */}
       {activeProject ? (
         <div
-          className={activeSection === 'projects' ? 'block' : 'hidden'}
+          className={
+            activeSection === 'projects'
+              ? activeChapterId
+                ? 'flex h-full min-h-0 flex-1 flex-col overflow-hidden'
+                : 'block'
+              : 'hidden'
+          }
           aria-hidden={activeSection !== 'projects'}
         >
           <ErrorBoundary key={`proj-eb-${activeProject.id}`} sectionLabel="Project Workspace">

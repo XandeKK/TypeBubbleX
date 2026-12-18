@@ -58,6 +58,8 @@ export function AppShell({
     });
   };
 
+  const isChapterStudio = activeSection === 'projects' && Boolean(activeChapterId);
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#0B0D11] text-[#E6EDF3]">
       <Sidebar
@@ -88,7 +90,15 @@ export function AppShell({
           onToggleDesktopSidebar={handleToggleDesktopSidebar}
         />
 
-        <main className="flex-1 overflow-y-auto px-4 py-6 lg:px-8">{children}</main>
+        <main
+          className={
+            isChapterStudio
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-0'
+              : 'flex-1 overflow-y-auto px-4 py-6 lg:px-8'
+          }
+        >
+          {children}
+        </main>
       </div>
     </div>
   );

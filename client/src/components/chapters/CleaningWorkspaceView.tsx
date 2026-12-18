@@ -18,6 +18,7 @@ import {
   Maximize2,
   Minus,
   MousePointer,
+  PanelRight,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -110,6 +111,16 @@ import { Modal } from '../ui/Modal.tsx';
 import { NoticeBanner } from '../ui/NoticeBanner.tsx';
 import { PageNavigator } from '../ui/PageNavigator.tsx';
 import { BatchDetectionModal } from './BatchDetectionModal.tsx';
+import {
+  ToolbarDivider,
+  ToolbarIconButton,
+  ToolbarSegmentedControl,
+  WorkspaceEmptyState,
+  WorkspacePanelTabs,
+  WorkspaceStatusBar,
+  WorkspaceToolbar,
+  type WorkspaceSaveStatus,
+} from './workspace/ChapterWorkspacePrimitives.tsx';
 
 interface CleaningWorkspaceViewProps {
   projectId: string;
@@ -117,6 +128,7 @@ interface CleaningWorkspaceViewProps {
   pages: PageDetail[];
   selectedPage: PageDetail | null;
   onSelectPage: (pageId: string) => void;
+  onSaveStatusChange?: (status: WorkspaceSaveStatus | null) => void;
   onOpenExternalImport: () => void;
   onOpenSettings?: () => void;
   onOpenImageEditor?: () => void;
@@ -153,11 +165,13 @@ export function CleaningWorkspaceView({
   pages,
   selectedPage,
   onSelectPage,
+  onSaveStatusChange,
   onOpenExternalImport,
   onOpenSettings,
   onOpenImageEditor,
   onCleaningStateChanged,
 }: CleaningWorkspaceViewProps) {
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const [runtimeOverview, setRuntimeOverview] = useState<CleaningRuntimeOverview | null>(null);
   const [cleaningState, setCleaningState] = useState<PageCleaningState | null>(null);
   const [loadingState, setLoadingState] = useState(false);
@@ -2399,218 +2413,220 @@ export function CleaningWorkspaceView({
     }
   };
 
+  useEffect(() => {
+    if (!onSaveStatusChange) return;
+    if (savingMask) {
+      onSaveStatusChange({ tone: 'saving', label: 'Saving mask...' });
+    } else if (hasRunningJob) {
+      onSaveStatusChange({ tone: 'saving', label: 'Processing page...' });
+    } else if (maskDirty) {
+      onSaveStatusChange({ tone: 'dirty', label: 'Unsaved mask' });
+    } else if (cleaningState?.active_mask) {
+      onSaveStatusChange({ tone: 'saved', label: 'Mask saved' });
+    } else {
+      onSaveStatusChange(null);
+    }
+  }, [savingMask, hasRunningJob, maskDirty, cleaningState?.active_mask, onSaveStatusChange]);
+
   const origUrl = dataService.getAssetUrl(selectedPage?.original_asset_id);
   const inspectedCleanUrl = dataService.getAssetUrl(inspectedCleanVersion?.asset_id);
 
   if (!selectedPage) {
     return (
-      <div className="rounded-lg border border-[#222A36] bg-[#12161D] p-10 text-center text-xs text-[#9AA5B4]">
-        Select a chapter page to open the Cleaning Workspace.
-      </div>
+      <WorkspaceEmptyState
+        icon={<Sparkles className="h-5 w-5" />}
+        title="No page selected"
+        description="Select a chapter page to open the Cleaning Workspace."
+      />
     );
   }
 
+  const hasClean = hasAvailableCleanVersion(cleaningState);
+  const hasApproved = Boolean(approvedVersion);
+  const viewTabs = [
+    { id: 'original' as const, label: 'Original', disabled: false, title: undefined },
+    {
+      id: 'detections' as const,
+      label: `Detections (${cleaningState?.summary.detections_count ?? 0})`,
+      disabled: false,
+      title: undefined,
+    },
+    { id: 'mask_overlay' as const, label: 'Mask Editor', disabled: false, title: undefined },
+    {
+      id: 'inpaint_preview' as const,
+      label: 'Clean',
+      disabled: !hasClean,
+      title: !hasClean ? 'Generate or import a Clean Version for this page first' : undefined,
+    },
+    {
+      id: 'approved_clean' as const,
+      label: 'Approved',
+      disabled: !hasApproved,
+      title: !hasApproved ? 'Approve a Clean Version for this page first' : undefined,
+    },
+    {
+      id: 'side_by_side' as const,
+      label: 'Compare',
+      disabled: !hasClean,
+      title: !hasClean ? 'Generate or import a Clean Version for this page first' : undefined,
+    },
+  ];
+
   return (
-    <div className="space-y-3">
-      {/* Top Workspace Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#222A36] bg-[#12161D] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <PageNavigator
-            pages={pages}
-            selectedPageId={selectedPage.id}
-            onSelectPage={(nextPageId) => void handleSelectPageSafe(nextPageId)}
-            getPageSuffix={(p) => formatCleaningStatusSuffix(p.cleaning_summary?.status)}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F]">
+      {/* Unified Top Workspace Control Bar */}
+      <WorkspaceToolbar
+        left={
+          <>
+            <PageNavigator
+              pages={pages}
+              selectedPageId={selectedPage.id}
+              onSelectPage={(nextPageId) => void handleSelectPageSafe(nextPageId)}
+              getPageSuffix={(p) => formatCleaningStatusSuffix(p.cleaning_summary?.status)}
+              compact
+            />
+
+            {batchJob && ACTIVE_BATCH_STATUSES.has(batchJob.status) ? (
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(true)}
+                className="inline-flex h-7 items-center gap-1.5 rounded border border-[#3B82F6]/50 bg-[#3B82F6]/15 px-2 font-mono-tabular text-[11px] text-[#93C5FD] hover:bg-[#3B82F6]/25 whitespace-nowrap"
+                title="Open Batch Detection progress monitor"
+              >
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>
+                  Batch {batchJob.completed_pages + batchJob.skipped_pages + batchJob.failed_pages}/
+                  {batchJob.total_pages}
+                </span>
+              </button>
+            ) : null}
+          </>
+        }
+        center={
+          <ToolbarSegmentedControl<CleaningViewMode>
+            ariaLabel="Cleaning view mode"
+            value={viewMode}
+            onChange={setViewMode}
+            options={viewTabs}
           />
-
-          <span className="font-mono-tabular text-[11px] text-[#9AA5B4]">
-            {imageDims.width > 0 ? `${imageDims.width}×${imageDims.height} px` : 'Loading...'}
-          </span>
-
-          {batchJob && ACTIVE_BATCH_STATUSES.has(batchJob.status) ? (
+        }
+        right={
+          <>
+            <ToolbarIconButton
+              title="Zoom out"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (viewMode === 'side_by_side') {
+                  setCompareZoom((z) => {
+                    const next = Math.max(0.08, z / 1.25);
+                    compareZoomRef.current = next;
+                    return next;
+                  });
+                } else {
+                  setZoom((z) => {
+                    const next = Math.max(0.08, z / 1.25);
+                    zoomRef.current = next;
+                    return next;
+                  });
+                }
+              }}
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </ToolbarIconButton>
+            <span className="w-10 text-center font-mono-tabular text-[11px] text-[#C9D3DF]">
+              {Math.round((viewMode === 'side_by_side' ? compareZoom : zoom) * 100)}%
+            </span>
+            <ToolbarIconButton
+              title="Zoom in"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (viewMode === 'side_by_side') {
+                  setCompareZoom((z) => {
+                    const next = Math.min(4, z * 1.25);
+                    compareZoomRef.current = next;
+                    return next;
+                  });
+                } else {
+                  setZoom((z) => {
+                    const next = Math.min(4, z * 1.25);
+                    zoomRef.current = next;
+                    return next;
+                  });
+                }
+              }}
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </ToolbarIconButton>
             <button
               type="button"
-              onClick={() => setBatchModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded border border-[#3B82F6]/50 bg-[#3B82F6]/15 px-2 py-0.5 font-mono-tabular text-[11px] text-[#93C5FD] hover:bg-[#3B82F6]/25 whitespace-nowrap"
-              title="Open Batch Detection progress monitor"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (viewMode === 'side_by_side') {
+                  fitCompareToScreen(imageDims.width, imageDims.height, 'contain');
+                } else {
+                  fitToScreen(imageDims.width, imageDims.height);
+                }
+              }}
+              className="h-7 rounded px-2 text-[11px] font-medium text-[#8B97A8] whitespace-nowrap hover:bg-[#1A212D] hover:text-[#E6EDF3]"
             >
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>
-                Batch {batchJob.completed_pages + batchJob.skipped_pages + batchJob.failed_pages}/
-                {batchJob.total_pages}
-              </span>
+              Fit
             </button>
-          ) : null}
-        </div>
-
-        {/* View Mode Switcher */}
-        {(() => {
-          const hasClean = hasAvailableCleanVersion(cleaningState);
-          const hasApproved = Boolean(approvedVersion);
-          const viewTabs = [
-            { id: 'original' as const, label: 'Original', disabled: false, title: undefined },
-            {
-              id: 'detections' as const,
-              label: `Detections (${cleaningState?.summary.detections_count ?? 0})`,
-              disabled: false,
-              title: undefined,
-            },
-            { id: 'mask_overlay' as const, label: 'Mask Editor', disabled: false, title: undefined },
-            {
-              id: 'inpaint_preview' as const,
-              label: 'Clean Preview',
-              disabled: !hasClean,
-              title: !hasClean ? 'Generate or import a Clean Version for this page first' : undefined,
-            },
-            {
-              id: 'approved_clean' as const,
-              label: 'Approved',
-              disabled: !hasApproved,
-              title: !hasApproved ? 'Approve a Clean Version for this page first' : undefined,
-            },
-            {
-              id: 'side_by_side' as const,
-              label: 'Side-by-Side',
-              disabled: !hasClean,
-              title: !hasClean ? 'Generate or import a Clean Version for this page first' : undefined,
-            },
-          ];
-
-          return (
-            <div className="flex flex-wrap items-center gap-1 rounded border border-[#222A36] bg-[#0B0D11] p-0.5 text-[11px]">
-              {viewTabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  disabled={tab.disabled}
-                  title={tab.title}
-                  onClick={() => setViewMode(tab.id)}
-                  className={`rounded px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
-                    viewMode === tab.id
-                      ? 'bg-[#1D2430] text-[#E6EDF3]'
-                      : 'text-[#9AA5B4] hover:text-[#E6EDF3]'
-                  } disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-[#9AA5B4]`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
-
-        {/* Zoom & External Import Actions */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            title="Zoom out"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              if (viewMode === 'side_by_side') {
-                setCompareZoom((z) => {
-                  const next = Math.max(0.08, z / 1.25);
-                  compareZoomRef.current = next;
-                  return next;
-                });
-              } else {
-                setZoom((z) => {
-                  const next = Math.max(0.08, z / 1.25);
-                  zoomRef.current = next;
-                  return next;
-                });
-              }
-            }}
-            className="inline-flex h-7 w-7 items-center justify-center rounded text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3]"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="w-11 text-center font-mono-tabular text-xs text-[#E6EDF3]">
-            {Math.round((viewMode === 'side_by_side' ? compareZoom : zoom) * 100)}%
-          </span>
-          <button
-            type="button"
-            title="Zoom in"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              if (viewMode === 'side_by_side') {
-                setCompareZoom((z) => {
-                  const next = Math.min(4, z * 1.25);
-                  compareZoomRef.current = next;
-                  return next;
-                });
-              } else {
-                setZoom((z) => {
-                  const next = Math.min(4, z * 1.25);
-                  zoomRef.current = next;
-                  return next;
-                });
-              }
-            }}
-            className="inline-flex h-7 w-7 items-center justify-center rounded text-[#9AA5B4] hover:bg-[#1D2430] hover:text-[#E6EDF3]"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              if (viewMode === 'side_by_side') {
-                fitCompareToScreen(imageDims.width, imageDims.height, 'contain');
-              } else {
-                fitToScreen(imageDims.width, imageDims.height);
-              }
-            }}
-            className="rounded px-2 py-1 text-[11px] font-medium text-[#9AA5B4] whitespace-nowrap hover:bg-[#1D2430] hover:text-[#E6EDF3]"
-          >
-            Fit
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              if (viewMode === 'side_by_side') {
-                compareZoomRef.current = 1;
-                setCompareZoom(1);
-              } else {
-                zoomRef.current = 1;
-                setZoom(1);
-              }
-            }}
-            className="rounded px-2 py-1 font-mono-tabular text-[11px] font-medium text-[#9AA5B4] whitespace-nowrap hover:bg-[#1D2430] hover:text-[#E6EDF3]"
-          >
-            100%
-          </button>
-
-          <div className="mx-1 h-4 w-px bg-[#222A36]" />
-
-          <Button variant="secondary" size="sm" onClick={onOpenExternalImport}>
-            <Upload className="h-3.5 w-3.5" />
-            <span>Import Cleaned</span>
-          </Button>
-          {onOpenImageEditor ? (
-            <Button
-              variant={approvedVersion ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={onOpenImageEditor}
-              title={
-                approvedVersion
-                  ? 'Open this page in the Typeset Editor with the approved clean background'
-                  : 'Open this page in the Typeset Editor'
-              }
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                if (viewMode === 'side_by_side') {
+                  compareZoomRef.current = 1;
+                  setCompareZoom(1);
+                } else {
+                  zoomRef.current = 1;
+                  setZoom(1);
+                }
+              }}
+              className="h-7 rounded px-2 font-mono-tabular text-[11px] font-medium text-[#8B97A8] whitespace-nowrap hover:bg-[#1A212D] hover:text-[#E6EDF3]"
             >
-              <ImageIcon className="h-3.5 w-3.5" />
-              <span>Typeset Editor</span>
-            </Button>
-          ) : null}
-        </div>
-      </div>
+              100%
+            </button>
 
-      <NoticeBanner
-        variant="error"
-        message={error}
-        onDismiss={() => setError(null)}
+            <ToolbarDivider />
+
+            <Button variant="secondary" size="xs" onClick={onOpenExternalImport}>
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Cleaned</span>
+            </Button>
+            {onOpenImageEditor ? (
+              <Button
+                variant={approvedVersion ? 'primary' : 'secondary'}
+                size="xs"
+                onClick={onOpenImageEditor}
+                title={
+                  approvedVersion
+                    ? 'Open this page in the Image Editor with the approved clean background'
+                    : 'Open this page in the Image Editor'
+                }
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>Image Editor</span>
+              </Button>
+            ) : null}
+
+            <ToolbarDivider />
+
+            <ToolbarIconButton
+              active={inspectorOpen}
+              onClick={() => setInspectorOpen((prev) => !prev)}
+              title={inspectorOpen ? 'Hide cleaning inspector' : 'Show cleaning inspector'}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </ToolbarIconButton>
+          </>
+        }
       />
+
+      <NoticeBanner variant="error" message={error} onDismiss={() => setError(null)} />
       <NoticeBanner message={notice} onDismiss={clearNotice} />
       {approveAdvanceTarget ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[#3B82F6]/40 bg-[#3B82F6]/10 px-3 py-1.5 text-xs text-[#E6EDF3]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#3B82F6]/35 bg-[#3B82F6]/10 px-3.5 py-1.5 text-xs text-[#E6EDF3]">
           <div className="flex items-center gap-2">
             <Check className="h-3.5 w-3.5 shrink-0 text-[#86EFAC]" />
             <span>
@@ -2626,7 +2642,7 @@ export function CleaningWorkspaceView({
           <div className="flex items-center gap-1.5">
             <Button
               variant="primary"
-              size="sm"
+              size="xs"
               onClick={() => {
                 const targetId = approveAdvanceTarget.pageId;
                 setApproveAdvanceTarget(null);
@@ -2638,7 +2654,7 @@ export function CleaningWorkspaceView({
             </Button>
             <Button
               variant="secondary"
-              size="sm"
+              size="xs"
               onClick={() => setApproveAdvanceTarget(null)}
             >
               <span>Stay Here</span>
@@ -2647,18 +2663,18 @@ export function CleaningWorkspaceView({
         </div>
       ) : null}
 
-      {/* Main Split Layout: Compact Interactive Canvas Stage + Resizable Right Inspector */}
+      {/* Main Split Layout: Full-Height Interactive Canvas Stage + Resizable Right Inspector */}
       <div
-        className={`flex flex-col overflow-hidden rounded-lg border border-[#222A36] bg-[#12161D] lg:h-[600px] lg:flex-row ${
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F] lg:flex-row ${
           resizingInspector ? 'select-none' : ''
         }`}
       >
-        {/* Left: Interactive Canvas & Mask Editor (strictly fills available height, independent of right inspector) */}
+        {/* Left: Interactive Canvas & Mask Editor */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Contextual Mask Brush / Straight-Line / Magic Wand Toolbar (when in Mask Editor mode) */}
           {viewMode === 'mask_overlay' ? (
-            <div className="shrink-0 border-b border-[#222A36] bg-[#12161D]">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+            <div className="shrink-0 border-b border-[#1E2532] bg-[#10141B]">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -2856,7 +2872,7 @@ export function CleaningWorkspaceView({
                   </button>
                   <Button
                     variant={maskDirty ? 'primary' : 'secondary'}
-                    size="sm"
+                    size="xs"
                     disabled={savingMask || imageDims.width <= 0}
                     onClick={() => void handleSaveMask()}
                   >
@@ -2867,7 +2883,7 @@ export function CleaningWorkspaceView({
               </div>
             </div>
           ) : viewMode === 'detections' ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#12161D] px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2532] bg-[#10141B] px-3 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -2903,7 +2919,7 @@ export function CleaningWorkspaceView({
               </div>
             </div>
           ) : viewMode === 'side_by_side' ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#12161D] px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2532] bg-[#10141B] px-3 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-2 text-[#E6EDF3]">
                 <Columns2 className="h-3.5 w-3.5 text-[#3B82F6]" />
                 <span className="font-medium">Side-by-Side Comparison</span>
@@ -2983,7 +2999,7 @@ export function CleaningWorkspaceView({
             </div>
           ) : (viewMode === 'inpaint_preview' || viewMode === 'approved_clean') &&
             inspectedCleanVersion ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#12161D] px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2532] bg-[#10141B] px-3 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-2 text-[#E6EDF3]">
                 <ImageIcon className="h-3.5 w-3.5 text-[#3B82F6]" />
                 <span className="font-medium">
@@ -3553,61 +3569,31 @@ export function CleaningWorkspaceView({
                     </div>
                   ) : null}
 
-                  {/* Bottom Viewport Legend */}
-                  <div className="pointer-events-none absolute bottom-2 left-2 flex flex-wrap items-center gap-3 rounded border border-[#222A36] bg-[#0B0D11]/90 px-2.5 py-1 text-[11px] text-[#9AA5B4]">
-                    <span>Scroll to zoom</span>
-                    <span>·</span>
-                    <span>Space+Drag / Middle-drag to pan</span>
-                    {viewMode === 'mask_overlay' ? (
-                      <>
-                        <span>·</span>
-                        {brushTool === 'line_add' || brushTool === 'line_erase' ? (
-                          <span className="text-[#E6EDF3]">
-                            Hold &amp; drag for straight {brushTool === 'line_add' ? 'add' : 'erase'} stroke
-                          </span>
-                        ) : brushTool === 'magic_wand' ? (
-                          <span className="text-[#67E8F9]">
-                            Click text pixels to select (Shift+Click adds) · Apply to mask above
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-[#E6EDF3]">
-                            <span
-                              aria-hidden="true"
-                              className="inline-block h-2.5 w-2.5 rounded-sm border border-white/30"
-                              style={{ backgroundColor: maskOverlayColor }}
-                            />
-                            <span>Mask Overlay = Remove/Inpaint (White in PNG)</span>
-                          </span>
-                        )}
-                      </>
-                    ) : null}
-                  </div>
                 </div>
               );
             })()
           )}
         </div>
 
-        {/* Resizable Vertical Splitter */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize cleaning inspector"
-          onPointerDown={() => setResizingInspector(true)}
-          className={`hidden lg:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-x border-[#222A36] transition-colors ${
-            resizingInspector ? 'bg-[#3B82F6]/30' : 'bg-[#0B0D11] hover:bg-[#1D2430]'
-          }`}
-        >
-          <div className="h-8 w-0.5 rounded-full bg-[#364256]" />
-        </div>
+        {/* Resizable Vertical Splitter & Right Inspector */}
+        {inspectorOpen ? (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize cleaning inspector"
+              onPointerDown={() => setResizingInspector(true)}
+              className={`hidden lg:flex w-1 shrink-0 cursor-col-resize items-center justify-center transition-colors ${
+                resizingInspector ? 'bg-[#3B82F6]' : 'bg-[#1E2532] hover:bg-[#3B82F6]/70'
+              }`}
+            />
 
-        {/* Right Inspector: Compact Engine Header + Tabbed Independently Scrollable Controls */}
-        <aside
-          style={{ ['--cleaning-inspector-w' as string]: `${inspectorWidth}px` }}
-          className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-[#222A36] bg-[#12161D] lg:h-full lg:w-[var(--cleaning-inspector-w)] lg:border-t-0"
-        >
-          {/* Sticky Compact Node.js ONNX Runtime Summary */}
-          <div className="shrink-0 space-y-1.5 border-b border-[#222A36] bg-[#12161D] px-3 py-2">
+            <aside
+              style={{ ['--cleaning-inspector-w' as string]: `${inspectorWidth}px` }}
+              className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-[#1E2532] bg-[#12161D] lg:h-full lg:w-[var(--cleaning-inspector-w)] lg:border-t-0"
+            >
+              {/* Sticky Compact Node.js ONNX Runtime Summary */}
+              <div className="shrink-0 space-y-1.5 border-b border-[#1E2532] bg-[#11151C] px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#9AA5B4]">
                 Node.js ONNX Engine
@@ -3726,35 +3712,19 @@ export function CleaningWorkspaceView({
           </div>
 
           {/* Sticky Inspector Tab Bar */}
-          <div className="flex shrink-0 items-center gap-1 border-b border-[#222A36] bg-[#0E1218] px-2 pt-1.5">
-            <button
-              type="button"
-              onClick={() => setInspectorTab('pipeline')}
-              className={`inline-flex items-center gap-1.5 rounded-t border-b-2 px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                inspectorTab === 'pipeline'
-                  ? 'border-[#3B82F6] bg-[#12161D] text-[#E6EDF3]'
-                  : 'border-transparent text-[#9AA5B4] hover:text-[#E6EDF3]'
-              }`}
-            >
-              <span>Pipeline</span>
-              {hasRunningJob ? (
-                <Loader2 className="h-3 w-3 animate-spin text-[#3B82F6]" />
-              ) : null}
-            </button>
-            <button
-              type="button"
-              onClick={() => setInspectorTab('versions')}
-              className={`inline-flex items-center gap-1.5 rounded-t border-b-2 px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                inspectorTab === 'versions'
-                  ? 'border-[#3B82F6] bg-[#12161D] text-[#E6EDF3]'
-                  : 'border-transparent text-[#9AA5B4] hover:text-[#E6EDF3]'
-              }`}
-            >
-              <span>
-                Clean Versions ({cleaningState?.summary.clean_versions_count ?? 0})
-              </span>
-            </button>
-          </div>
+          <WorkspacePanelTabs<'pipeline' | 'versions'>
+            ariaLabel="Cleaning inspector tabs"
+            value={inspectorTab}
+            onChange={setInspectorTab}
+            tabs={[
+              { id: 'pipeline', label: 'Pipeline', busy: hasRunningJob },
+              {
+                id: 'versions',
+                label: 'Clean Versions',
+                count: cleaningState?.summary.clean_versions_count ?? 0,
+              },
+            ]}
+          />
 
           {/* Independently Scrollable Inspector Body */}
           <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
@@ -4241,7 +4211,54 @@ export function CleaningWorkspaceView({
             )}
           </div>
         </aside>
+          </>
+        ) : null}
       </div>
+
+      <WorkspaceStatusBar
+        left={
+          <>
+            <span className="font-mono-tabular text-[#C9D3DF]">
+              {imageDims.width > 0 ? `${imageDims.width} × ${imageDims.height}px` : 'Loading...'}
+            </span>
+            <span className="text-[#2D3748]">·</span>
+            <span className="font-mono-tabular">
+              {Math.round((viewMode === 'side_by_side' ? compareZoom : zoom) * 100)}%
+            </span>
+            {viewMode === 'mask_overlay' ? (
+              <>
+                <span className="text-[#2D3748]">·</span>
+                <span className="inline-flex items-center gap-1.5 text-[#C9D3DF]">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-2.5 w-2.5 rounded-sm border border-white/30"
+                    style={{ backgroundColor: maskOverlayColor }}
+                  />
+                  <span>
+                    {brushTool === 'line_add'
+                      ? 'Line Add'
+                      : brushTool === 'line_erase'
+                        ? 'Line Erase'
+                        : brushTool === 'magic_wand'
+                          ? 'Magic Wand'
+                          : brushTool === 'erase'
+                            ? 'Erase Brush'
+                            : brushTool === 'pan'
+                              ? 'Pan'
+                              : 'Add Brush'}
+                  </span>
+                </span>
+              </>
+            ) : null}
+          </>
+        }
+        right={
+          <span className="hidden md:inline text-[#6C7787]">
+            Scroll zoom · Space+Drag / Middle-drag pan
+            {viewMode === 'mask_overlay' ? ' · Ctrl+Z/Y Undo/Redo' : ''}
+          </span>
+        }
+      />
 
       <Modal
         open={modelsModalOpen}

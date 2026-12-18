@@ -38,8 +38,21 @@ export function CreateProjectModal({
     (defaults?.default_reading_direction as ReadingDirection) ?? 'rtl'
   );
   const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!coverFile) {
+      setCoverPreviewUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(coverFile);
+    setCoverPreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [coverFile]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -100,7 +113,6 @@ export function CreateProjectModal({
     }
   };
 
-  const coverPreviewUrl = coverFile ? URL.createObjectURL(coverFile) : null;
 
   return (
     <Modal

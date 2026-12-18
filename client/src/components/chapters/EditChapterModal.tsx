@@ -35,8 +35,21 @@ export function EditChapterModal({
   const [status, setStatus] = useState<ChapterStatus>('not_started');
   const [notes, setNotes] = useState('');
   const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverObjectUrl, setCoverObjectUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!coverFile) {
+      setCoverObjectUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(coverFile);
+    setCoverObjectUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [coverFile]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -109,9 +122,7 @@ export function EditChapterModal({
     }
   };
 
-  const previewUrl = coverFile
-    ? URL.createObjectURL(coverFile)
-    : dataService.getAssetUrl(chapter?.cover_asset_id);
+  const previewUrl = coverObjectUrl ?? dataService.getAssetUrl(chapter?.cover_asset_id);
 
   return (
     <Modal

@@ -40,8 +40,21 @@ export function EditProjectModal({
   const [readingDirection, setReadingDirection] = useState<ReadingDirection>('rtl');
   const [status, setStatus] = useState<ProjectStatus>('active');
   const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverObjectUrl, setCoverObjectUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!coverFile) {
+      setCoverObjectUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(coverFile);
+    setCoverObjectUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [coverFile]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -95,9 +108,7 @@ export function EditProjectModal({
     }
   };
 
-  const previewUrl = coverFile
-    ? URL.createObjectURL(coverFile)
-    : dataService.getAssetUrl(project?.cover_asset_id);
+  const previewUrl = coverObjectUrl ?? dataService.getAssetUrl(project?.cover_asset_id);
 
   return (
     <Modal

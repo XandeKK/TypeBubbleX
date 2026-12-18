@@ -74,14 +74,23 @@ function sha256File(filePath: string): Promise<{ sha256: string; sizeBytes: numb
   });
 }
 
+const MAX_BACKUP_ZIP_ENTRIES = 20_000;
+const MAX_BACKUP_JSON_BYTES = 64 * 1024 * 1024; // 64 MB cap for in-memory JSON manifest/payload parsing
+const MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB cap per backup archive
+
+function isZipSymlinkEntry(entry: yauzl.Entry): boolean {
+  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  return unixMode === 0o120000;
+}
+
 function sanitizeZipEntryName(rawName: string): string {
   const normalized = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!normalized || normalized.includes('\0')) {
+  if (!normalized || normalized.includes('\0') || /^[a-zA-Z]:/.test(normalized)) {
     throw new AppError(400, 'INVALID_BACKUP_ARCHIVE', `Unsafe archive entry path '${rawName}'.`);
   }
   const parts = normalized.split('/');
   for (const part of parts) {
-    if (part === '..') {
+    if (part === '..' || part === '.') {
       throw new AppError(400, 'INVALID_BACKUP_ARCHIVE', `Path traversal entry '${rawName}' rejected.`);
     }
   }
@@ -106,7 +115,11 @@ function walkStorageFiles(baseDir: string, currentRel = ''): Array<{ relPath: st
   return results;
 }
 
-function readZipStreamToBuffer(zipfile: yauzl.ZipFile, entry: yauzl.Entry): Promise<Buffer> {
+function readZipStreamToBuffer(
+  zipfile: yauzl.ZipFile,
+  entry: yauzl.Entry,
+  maxBytes = MAX_BACKUP_JSON_BYTES
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     zipfile.openReadStream(entry, (err, stream) => {
       if (err || !stream) {
@@ -114,9 +127,34 @@ function readZipStreamToBuffer(zipfile: yauzl.ZipFile, entry: yauzl.Entry): Prom
         return;
       }
       const chunks: Buffer[] = [];
-      stream.on('data', (c: Buffer) => chunks.push(c));
-      stream.on('end', () => resolve(Buffer.concat(chunks)));
-      stream.on('error', reject);
+      let total = 0;
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        stream.destroy();
+        reject(error);
+      };
+      stream.on('data', (c: Buffer) => {
+        total += c.length;
+        if (total > maxBytes) {
+          fail(
+            new AppError(
+              400,
+              'INVALID_BACKUP_ARCHIVE',
+              `Archive entry '${entry.fileName}' exceeds maximum allowed metadata size.`
+            )
+          );
+          return;
+        }
+        chunks.push(c);
+      });
+      stream.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      });
+      stream.on('error', fail);
     });
   });
 }
@@ -124,7 +162,8 @@ function readZipStreamToBuffer(zipfile: yauzl.ZipFile, entry: yauzl.Entry): Prom
 function hashAndOptionalWriteZipEntry(
   zipfile: yauzl.ZipFile,
   entry: yauzl.Entry,
-  destPath?: string
+  destPath?: string,
+  remainingBytesBudget?: number
 ): Promise<{ sha256: string; sizeBytes: number }> {
   return new Promise((resolve, reject) => {
     zipfile.openReadStream(entry, (err, stream) => {
@@ -135,25 +174,49 @@ function hashAndOptionalWriteZipEntry(
       const hash = crypto.createHash('sha256');
       let sizeBytes = 0;
       let outStream: fs.WriteStream | null = null;
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        stream.destroy();
+        if (outStream) outStream.destroy();
+        reject(error);
+      };
       if (destPath) {
         const dir = path.dirname(destPath);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         outStream = fs.createWriteStream(destPath);
-        outStream.on('error', reject);
+        outStream.on('error', fail);
       }
       stream.on('data', (chunk: Buffer) => {
         sizeBytes += chunk.length;
+        if (remainingBytesBudget !== undefined && sizeBytes > remainingBytesBudget) {
+          fail(
+            new AppError(
+              400,
+              'INVALID_BACKUP_ARCHIVE',
+              'Backup archive exceeds maximum allowed uncompressed size.'
+            )
+          );
+          return;
+        }
         hash.update(chunk);
         if (outStream) outStream.write(chunk);
       });
       stream.on('end', () => {
+        if (settled) return;
         if (outStream) {
-          outStream.end(() => resolve({ sha256: hash.digest('hex'), sizeBytes }));
+          outStream.end(() => {
+            if (settled) return;
+            settled = true;
+            resolve({ sha256: hash.digest('hex'), sizeBytes });
+          });
         } else {
+          settled = true;
           resolve({ sha256: hash.digest('hex'), sizeBytes });
         }
       });
-      stream.on('error', reject);
+      stream.on('error', fail);
     });
   });
 }
@@ -493,6 +556,21 @@ export class BackupService {
         }
       }
 
+      // Pack RF-DETR per-instance segmentation mask PNG files referenced by cleaning_detections
+      for (const det of cleaningDetections) {
+        const maskRel = typeof det.mask_relative_path === 'string' ? det.mask_relative_path.replace(/\\/g, '/') : '';
+        if (!maskRel) continue;
+        const absMask = fileStorageService.resolveSafePath(env.storageDir, maskRel);
+        if (fs.existsSync(absMask)) {
+          const archivePath = path.posix.join('assets', maskRel);
+          if (!manifestFiles[archivePath]) {
+            const fileHash = await sha256File(absMask);
+            manifestFiles[archivePath] = fileHash;
+            filesToPack.push({ archivePath, sourcePath: absMask });
+          }
+        }
+      }
+
       // Pack font files referenced by font library
       for (const font of fonts) {
         const fontRel = String(font.relative_path || font.file_path || '');
@@ -713,16 +791,40 @@ export class BackupService {
     let hasDatabaseFile = false;
     const seenEntries = new Set<string>();
     const entryHashes = new Map<string, { sha256: string; sizeBytes: number }>();
+    let entryCount = 0;
+    let totalUncompressedBytes = 0;
 
     try {
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolve) => {
         yauzl.open(archivePath, { lazyEntries: true }, (err, zipfile) => {
           if (err || !zipfile) {
-            reject(err ?? new Error('Unable to open ZIP archive.'));
+            errors.push(err instanceof Error ? err.message : 'Unable to open ZIP archive.');
+            resolve();
             return;
           }
 
+          let finished = false;
+          const done = () => {
+            if (finished) return;
+            finished = true;
+            resolve();
+          };
+
           zipfile.on('entry', (entry) => {
+            if (finished) return;
+            entryCount += 1;
+            if (entryCount > MAX_BACKUP_ZIP_ENTRIES) {
+              errors.push(`Backup archive exceeds maximum allowed entry count (${MAX_BACKUP_ZIP_ENTRIES}).`);
+              zipfile.close();
+              done();
+              return;
+            }
+            if (isZipSymlinkEntry(entry)) {
+              errors.push(`Symbolic link entry '${entry.fileName}' is not permitted in backup archives.`);
+              zipfile.close();
+              done();
+              return;
+            }
             if (entry.fileName.endsWith('/')) {
               zipfile.readEntry();
               return;
@@ -733,14 +835,23 @@ export class BackupService {
             } catch (e) {
               errors.push(e instanceof Error ? e.message : String(e));
               zipfile.close();
-              resolve();
+              done();
               return;
             }
             seenEntries.add(safeName);
 
+            const remainingBudget = MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes;
+            if (remainingBudget <= 0) {
+              errors.push('Backup archive exceeds maximum allowed uncompressed size.');
+              zipfile.close();
+              done();
+              return;
+            }
+
             if (safeName === 'manifest.json') {
-              readZipStreamToBuffer(zipfile, entry)
+              readZipStreamToBuffer(zipfile, entry, Math.min(MAX_BACKUP_JSON_BYTES, remainingBudget))
                 .then((buf) => {
+                  totalUncompressedBytes += buf.length;
                   try {
                     manifest = JSON.parse(buf.toString('utf-8')) as BackupManifest;
                   } catch {
@@ -749,12 +860,14 @@ export class BackupService {
                   zipfile.readEntry();
                 })
                 .catch((e) => {
-                  errors.push(`Failed reading manifest.json: ${String(e)}`);
-                  zipfile.readEntry();
+                  errors.push(`Failed reading manifest.json: ${e instanceof Error ? e.message : String(e)}`);
+                  zipfile.close();
+                  done();
                 });
             } else if (safeName === 'project-data.json') {
-              readZipStreamToBuffer(zipfile, entry)
+              readZipStreamToBuffer(zipfile, entry, Math.min(MAX_BACKUP_JSON_BYTES, remainingBudget))
                 .then((buf) => {
+                  totalUncompressedBytes += buf.length;
                   entryHashes.set(safeName, {
                     sha256: crypto.createHash('sha256').update(buf).digest('hex'),
                     sizeBytes: buf.length,
@@ -767,35 +880,48 @@ export class BackupService {
                   zipfile.readEntry();
                 })
                 .catch((e) => {
-                  errors.push(`Failed reading project-data.json: ${String(e)}`);
-                  zipfile.readEntry();
+                  errors.push(`Failed reading project-data.json: ${e instanceof Error ? e.message : String(e)}`);
+                  zipfile.close();
+                  done();
                 });
             } else if (safeName === 'database/typebubblex.sqlite') {
               hasDatabaseFile = true;
-              hashAndOptionalWriteZipEntry(zipfile, entry, tempDbPath)
+              hashAndOptionalWriteZipEntry(zipfile, entry, tempDbPath, remainingBudget)
                 .then((h) => {
+                  totalUncompressedBytes += h.sizeBytes;
                   entryHashes.set(safeName, h);
                   zipfile.readEntry();
                 })
                 .catch((e) => {
-                  errors.push(`Failed reading SQLite database entry: ${String(e)}`);
-                  zipfile.readEntry();
+                  errors.push(`Failed reading SQLite database entry: ${e instanceof Error ? e.message : String(e)}`);
+                  zipfile.close();
+                  done();
                 });
             } else {
-              hashAndOptionalWriteZipEntry(zipfile, entry)
+              hashAndOptionalWriteZipEntry(zipfile, entry, undefined, remainingBudget)
                 .then((h) => {
+                  totalUncompressedBytes += h.sizeBytes;
                   entryHashes.set(safeName, h);
                   zipfile.readEntry();
                 })
                 .catch((e) => {
-                  errors.push(`Failed reading entry '${safeName}': ${String(e)}`);
-                  zipfile.readEntry();
+                  errors.push(`Failed reading entry '${safeName}': ${e instanceof Error ? e.message : String(e)}`);
+                  zipfile.close();
+                  done();
                 });
             }
           });
 
-          zipfile.on('end', () => resolve());
-          zipfile.on('error', (e) => reject(e));
+          zipfile.on('end', done);
+          zipfile.on('error', (e) => {
+            errors.push(e instanceof Error ? e.message : String(e));
+            try {
+              zipfile.close();
+            } catch {
+              // Ignore close errors
+            }
+            done();
+          });
           zipfile.readEntry();
         });
       });
@@ -1004,7 +1130,43 @@ export class BackupService {
           reject(err ?? new Error('Unable to open ZIP archive.'));
           return;
         }
+        let settled = false;
+        let entryCount = 0;
+        let totalBytes = 0;
+        const fail = (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          try {
+            zipfile.close();
+          } catch {
+            // Ignore close errors
+          }
+          reject(error);
+        };
+
         zipfile.on('entry', (entry) => {
+          if (settled) return;
+          entryCount += 1;
+          if (entryCount > MAX_BACKUP_ZIP_ENTRIES) {
+            fail(
+              new AppError(
+                400,
+                'INVALID_BACKUP_ARCHIVE',
+                `Backup archive exceeds maximum allowed entry count (${MAX_BACKUP_ZIP_ENTRIES}).`
+              )
+            );
+            return;
+          }
+          if (isZipSymlinkEntry(entry)) {
+            fail(
+              new AppError(
+                400,
+                'INVALID_BACKUP_ARCHIVE',
+                `Symbolic link entry '${entry.fileName}' is not permitted in backup archives.`
+              )
+            );
+            return;
+          }
           if (entry.fileName.endsWith('/')) {
             zipfile.readEntry();
             return;
@@ -1013,8 +1175,7 @@ export class BackupService {
           try {
             safeName = sanitizeZipEntryName(entry.fileName);
           } catch (e) {
-            zipfile.close();
-            reject(e);
+            fail(e);
             return;
           }
           const targetPath = fileStorageService.resolveSafePath(destDir, safeName);
@@ -1022,18 +1183,39 @@ export class BackupService {
           if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
           zipfile.openReadStream(entry, (sErr, stream) => {
             if (sErr || !stream) {
-              reject(sErr ?? new Error('Failed opening zip stream.'));
+              fail(sErr ?? new Error('Failed opening zip stream.'));
               return;
             }
             const out = fs.createWriteStream(targetPath);
-            out.on('error', reject);
-            stream.on('error', reject);
-            out.on('finish', () => zipfile.readEntry());
+            stream.on('data', (chunk: Buffer) => {
+              totalBytes += chunk.length;
+              if (totalBytes > MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES) {
+                stream.destroy();
+                out.destroy();
+                fail(
+                  new AppError(
+                    400,
+                    'INVALID_BACKUP_ARCHIVE',
+                    'Backup archive exceeds maximum allowed uncompressed size.'
+                  )
+                );
+              }
+            });
+            out.on('error', fail);
+            stream.on('error', fail);
+            out.on('finish', () => {
+              if (!settled) zipfile.readEntry();
+            });
             stream.pipe(out);
           });
         });
-        zipfile.on('end', () => resolve());
-        zipfile.on('error', reject);
+        zipfile.on('end', () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+        zipfile.on('error', fail);
         zipfile.readEntry();
       });
     });
@@ -1125,6 +1307,7 @@ export class BackupService {
       const pageMap = new Map<string, string>();
       const assetMap = new Map<string, string>();
       const charMap = new Map<string, string>();
+      const detMap = new Map<string, string>();
       const maskMap = new Map<string, string>();
       const cleaningJobMap = new Map<string, string>();
       const cleanVersionMap = new Map<string, string>();
@@ -1140,6 +1323,9 @@ export class BackupService {
       }
       for (const c of payload.characters) {
         charMap.set(String(c.id), remapIds ? crypto.randomUUID() : String(c.id));
+      }
+      for (const d of payload.cleaning_detections ?? []) {
+        detMap.set(String(d.id), remapIds ? crypto.randomUUID() : String(d.id));
       }
       for (const m of payload.cleaning_masks ?? []) {
         maskMap.set(String(m.id), remapIds ? crypto.randomUUID() : String(m.id));
@@ -1218,6 +1404,37 @@ export class BackupService {
         } else {
           fs.cpSync(stagedCropsDir, destCropsDir, { recursive: true });
         }
+      }
+
+      // Copy RF-DETR per-instance segmentation mask files referenced by cleaning_detections
+      const newDetectionMaskRelPaths = new Map<string, string>();
+      for (const det of payload.cleaning_detections ?? []) {
+        const origMaskRel =
+          typeof det.mask_relative_path === 'string' ? det.mask_relative_path.replace(/\\/g, '/') : '';
+        if (!origMaskRel) continue;
+        const stagedMaskAbs = fileStorageService.resolveSafePath(path.join(stagingDir, 'assets'), origMaskRel);
+        if (!fs.existsSync(stagedMaskAbs)) continue;
+
+        let targetMaskRel = origMaskRel;
+        if (remapIds) {
+          targetMaskRel = origMaskRel.split(origProjectId).join(targetProjectId);
+          for (const [oldChId, newChId] of chapterMap.entries()) {
+            targetMaskRel = targetMaskRel.split(oldChId).join(newChId);
+          }
+          for (const [oldPageId, newPageId] of pageMap.entries()) {
+            targetMaskRel = targetMaskRel.split(oldPageId).join(newPageId);
+          }
+          const newDetId = detMap.get(String(det.id));
+          if (newDetId) {
+            targetMaskRel = targetMaskRel.split(String(det.id)).join(newDetId);
+          }
+        }
+
+        const destMaskAbs = fileStorageService.resolveSafePath(env.storageDir, targetMaskRel);
+        const destMaskDir = path.dirname(destMaskAbs);
+        if (!fs.existsSync(destMaskDir)) fs.mkdirSync(destMaskDir, { recursive: true });
+        fs.copyFileSync(stagedMaskAbs, destMaskAbs);
+        newDetectionMaskRelPaths.set(String(det.id), targetMaskRel);
       }
 
       // Restore missing font files and font records non-destructively
@@ -1646,7 +1863,7 @@ export class BackupService {
             reg.ocr_line_boxes_json ?? null,
             reg.associated_detections_json ?? null,
             reg.manually_edited ?? 0,
-            reg.source_detection_id ?? null
+            mapId(detMap, reg.source_detection_id)
           );
         }
 
@@ -1773,16 +1990,23 @@ export class BackupService {
           );
         }
 
-        // Phase 7A Comic Text & Bubble Detections
+        // Phase 7A Comic Text & Bubble Detections (including RF-DETR instance mask & review metadata)
         for (const det of payload.cleaning_detections ?? []) {
+          const restoredMaskRelPath =
+            newDetectionMaskRelPaths.get(String(det.id)) ??
+            (typeof det.mask_relative_path === 'string' && !remapIds ? det.mask_relative_path : null);
+          const hasMask = restoredMaskRelPath ? (det.has_mask ?? 1) : 0;
           db.prepare(
             `INSERT INTO cleaning_detections (
               id, project_id, chapter_id, page_id, model_id,
               class_id, class_name, confidence, x, y, width, height,
-              tile_index, included_in_mask, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              tile_index, included_in_mask,
+              has_mask, mask_relative_path, mask_bbox_x, mask_bbox_y,
+              mask_bbox_width, mask_bbox_height, mask_pixel_count, review_status,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
-            remapIds ? crypto.randomUUID() : det.id,
+            mapId(detMap, det.id),
             targetProjectId,
             mapId(chapterMap, det.chapter_id),
             mapId(pageMap, det.page_id),
@@ -1796,25 +2020,36 @@ export class BackupService {
             det.height,
             det.tile_index ?? 0,
             det.included_in_mask ?? 0,
+            hasMask,
+            restoredMaskRelPath,
+            det.mask_bbox_x ?? null,
+            det.mask_bbox_y ?? null,
+            det.mask_bbox_width ?? null,
+            det.mask_bbox_height ?? null,
+            det.mask_pixel_count ?? null,
+            det.review_status ?? 'active',
             det.created_at,
             det.updated_at
           );
         }
 
-        // Phase 7A Cleaning Masks
+        // Phase 7A Cleaning Masks (including base & manual delta layers from Migration 017)
         for (const mask of payload.cleaning_masks ?? []) {
           db.prepare(
             `INSERT INTO cleaning_masks (
-              id, project_id, chapter_id, page_id, asset_id, source_type,
-              provider_id, width, height, is_active, metadata_json,
+              id, project_id, chapter_id, page_id, asset_id,
+              base_mask_asset_id, manual_delta_asset_id,
+              source_type, provider_id, width, height, is_active, metadata_json,
               created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             mapId(maskMap, mask.id),
             targetProjectId,
             mapId(chapterMap, mask.chapter_id),
             mapId(pageMap, mask.page_id),
             mapId(assetMap, mask.asset_id),
+            mapId(assetMap, mask.base_mask_asset_id),
+            mapId(assetMap, mask.manual_delta_asset_id),
             mask.source_type ?? 'manual',
             mask.provider_id ?? null,
             mask.width ?? null,

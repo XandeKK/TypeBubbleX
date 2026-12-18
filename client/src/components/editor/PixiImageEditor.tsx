@@ -26,6 +26,7 @@ import { EditorStatusBar } from './EditorStatusBar.tsx';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { EditorToolsPanel } from './EditorToolsPanel.tsx';
 import { MaskBrushControls } from './MaskBrushControls.tsx';
+import type { WorkspaceSaveStatus } from '../chapters/workspace/ChapterWorkspacePrimitives.tsx';
 
 interface PixiImageEditorProps {
   projectId: string;
@@ -34,6 +35,7 @@ interface PixiImageEditorProps {
   selectedPage: PageDetail | null;
   initialBackgroundVersion?: PageBackgroundVersion | null;
   onBackgroundVersionApplied?: () => void;
+  onSaveStatusChange?: (status: WorkspaceSaveStatus | null) => void;
   onSelectPage: (pageId: string) => void;
   onImportChapterPages: () => void;
   onPageStatusChange: (pageId: string, status: PageStatus) => Promise<void>;
@@ -73,6 +75,7 @@ export function PixiImageEditor({
   selectedPage,
   initialBackgroundVersion = null,
   onBackgroundVersionApplied,
+  onSaveStatusChange,
   onSelectPage,
   onImportChapterPages,
   onPageStatusChange,
@@ -121,6 +124,9 @@ export function PixiImageEditor({
       });
   }, []);
 
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightSavesRef = useRef(0);
+
   const persistDocument = useCallback(
     async (
       docData: EditorDocumentData,
@@ -132,24 +138,36 @@ export function PixiImageEditor({
       if (!targetPageId) return;
       const activeEngine = targetEngine ?? engineRef.current;
       const capturedVersion = savedVersion ?? activeEngine?.getMutationVersion();
+
+      inFlightSavesRef.current += 1;
       setSavingDoc(true);
       setEditorError(null);
-      try {
-        const saved = await dataService.chapters.saveEditorDocument(
-          projectId,
-          chapterId,
-          targetPageId,
-          { document: docData }
-        );
-        setLastSavedAt(saved.updated_at);
-        if (activeEngine && (!pageIdOverride || pageIdOverride === selectedPageRef.current?.id)) {
-          activeEngine.markClean(capturedVersion);
+
+      const runSave = async () => {
+        try {
+          const saved = await dataService.chapters.saveEditorDocument(
+            projectId,
+            chapterId,
+            targetPageId,
+            { document: docData }
+          );
+          setLastSavedAt(saved.updated_at);
+          if (activeEngine && (!pageIdOverride || pageIdOverride === selectedPageRef.current?.id)) {
+            activeEngine.markClean(capturedVersion);
+          }
+        } catch (err) {
+          setEditorError(err instanceof Error ? err.message : 'Failed to save editor document.');
+        } finally {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+          if (inFlightSavesRef.current === 0) {
+            setSavingDoc(false);
+          }
         }
-      } catch (err) {
-        setEditorError(err instanceof Error ? err.message : 'Failed to save editor document.');
-      } finally {
-        setSavingDoc(false);
-      }
+      };
+
+      const next = saveQueueRef.current.then(runSave, runSave);
+      saveQueueRef.current = next;
+      await next;
     },
     [projectId, chapterId]
   );
@@ -477,12 +495,27 @@ export function PixiImageEditor({
     }
   };
 
+  useEffect(() => {
+    if (!onSaveStatusChange) return;
+    if (exportingEdited) {
+      onSaveStatusChange({ tone: 'saving', label: 'Rendering page...' });
+    } else if (savingDoc) {
+      onSaveStatusChange({ tone: 'saving', label: 'Saving document...' });
+    } else if (snapshot.dirty) {
+      onSaveStatusChange({ tone: 'dirty', label: 'Unsaved changes' });
+    } else if (lastSavedAt) {
+      onSaveStatusChange({ tone: 'saved', label: 'Saved' });
+    } else {
+      onSaveStatusChange(null);
+    }
+  }, [exportingEdited, savingDoc, snapshot.dirty, lastSavedAt, onSaveStatusChange]);
+
   return (
     <div
       className={
         fullscreen
-          ? 'fixed inset-0 z-40 flex flex-col bg-[#0B0D11]'
-          : 'flex h-[640px] flex-col overflow-hidden rounded-lg border border-[#222A36] bg-[#0B0D11]'
+          ? 'fixed inset-0 z-40 flex flex-col bg-[#090B0F]'
+          : 'flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0F]'
       }
     >
       <input
@@ -825,7 +858,7 @@ export function PixiImageEditor({
               onPointerDown={handleRightResizeStart}
               role="separator"
               aria-orientation="vertical"
-              className="w-1 shrink-0 cursor-col-resize bg-[#222A36] transition-colors hover:bg-[#3B82F6]"
+              className="w-1 shrink-0 cursor-col-resize bg-[#1E2532] transition-colors hover:bg-[#3B82F6]"
             />
             <aside
               style={{ width: `${rightPanelWidth}px` }}

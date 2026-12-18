@@ -591,10 +591,6 @@ export class MangaOcrOnnxProvider implements IOcrProvider {
       throw new AppError(422, 'OCR_INFERENCE_FAILED', 'Manga OCR encoder returned no hidden state.');
     }
 
-    const decoderSession = await getOrCreateOcrSession(decoderPath, config.executionProvider, {
-      preserveCompanionPaths: [encoderPath],
-    });
-
     const clsId = Math.max(0, vocab.indexOf('[CLS]'));
     const sepId = vocab.indexOf('[SEP]');
     const eosId = vocab.indexOf('</s>');
@@ -604,13 +600,17 @@ export class MangaOcrOnnxProvider implements IOcrProvider {
     const probs: number[] = [];
     const maxSteps = 256;
 
-    const inputIdsName =
-      decoderSession.inputNames.find((n) => n.includes('input_ids')) ?? decoderSession.inputNames[0];
-    const hiddenInputName =
-      decoderSession.inputNames.find((n) => n.includes('encoder_hidden')) ??
-      decoderSession.inputNames[1];
-
     try {
+      const decoderSession = await getOrCreateOcrSession(decoderPath, config.executionProvider, {
+        preserveCompanionPaths: [encoderPath],
+      });
+
+      const inputIdsName =
+        decoderSession.inputNames.find((n) => n.includes('input_ids')) ?? decoderSession.inputNames[0];
+      const hiddenInputName =
+        decoderSession.inputNames.find((n) => n.includes('encoder_hidden')) ??
+        decoderSession.inputNames[1];
+
       for (let step = 0; step < maxSteps; step++) {
         const idsArr = BigInt64Array.from(generatedIds.map((id) => BigInt(id)));
         const idsTensor = new ort.Tensor('int64', idsArr, [1, generatedIds.length]);
@@ -638,14 +638,21 @@ export class MangaOcrOnnxProvider implements IOcrProvider {
         disposeOrtTensor(idsTensor);
 
         const logitsTensor = decOut[decoderSession.outputNames[0]];
-        const logitsData = logitsTensor.data as Float32Array;
-        const dims = logitsTensor.dims;
-        const vocabSize = dims[dims.length - 1];
-        const seqLen = dims.length === 3 ? dims[1] : 1;
-        const lastStepOffset = (seqLen - 1) * vocabSize;
+        let nextId: number;
+        let prob: number;
+        try {
+          const logitsData = logitsTensor.data as Float32Array;
+          const dims = logitsTensor.dims;
+          const vocabSize = dims[dims.length - 1];
+          const seqLen = dims.length === 3 ? dims[1] : 1;
+          const lastStepOffset = (seqLen - 1) * vocabSize;
 
-        const { id: nextId, prob } = argmaxWithProb(logitsData, lastStepOffset, vocabSize);
-        disposeOrtTensor(logitsTensor);
+          const picked = argmaxWithProb(logitsData, lastStepOffset, vocabSize);
+          nextId = picked.id;
+          prob = picked.prob;
+        } finally {
+          disposeOrtTensor(logitsTensor);
+        }
         if (nextId === sepId || nextId === eosId || nextId === padId) {
           break;
         }
