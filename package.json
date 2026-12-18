@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.7.0",
   "description": "Local-first manga, manhwa, manhua, and webtoon scanlation, image cleaning, OCR, and PixiJS typesetting workstation.",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"

@@ -327,5 +327,11 @@ Scripts that perform live ONNX weight downloads from HuggingFace (such as `verif
 
 ## License
 
-- **Repository License**: No standalone open-source `LICENSE` file is currently included in the repository root. Unless a license file is added by the repository owner, standard copyright terms apply to the TypeBubbleX source code.
-- **Third-Party AI Model Weights & Attribution**: ONNX model weights downloaded through the Model Manager are hosted by third-party upstream repositories and remain governed by their respective licenses (including Apache-2.0, MIT, and the Manga109 academic-use notice for Koharu RF-DETR Seg 2XL weights). Review the upstream license details shown in the Model Manager before commercial use.
+TypeBubbleX is released under the [MIT License](LICENSE).
+
+### Third-Party Components & Model Weights
+
+The MIT License covers the TypeBubbleX source code in this repository and does not automatically apply to third-party dependencies, external fonts, or downloadable AI model weights:
+
+- **Dependencies & Assets**: Third-party npm packages (including `sharp` / `libvips` under Apache-2.0 / LGPL-3.0-or-later, `lucide-react` under ISC, `jszip` dual-licensed under MIT OR GPL-3.0-or-later, and `lightningcss` under MPL-2.0) and externally loaded UI fonts (`DM Sans`, `Plus Jakarta Sans`, `JetBrains Mono` via Google Fonts under SIL OFL-1.1) remain subject to their respective licenses and copyright notices.
+- **Third-Party AI Model Weights**: ONNX model weights downloaded on demand through the Model Manager are hosted by third-party upstream repositories and remain governed by their respective licenses (including Apache-2.0, MIT, and the Manga109 academic-use terms for Koharu RF-DETR Seg 2XL weights). Review the upstream license notices shown in the Model Manager before commercial use or redistribution.
