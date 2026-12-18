@@ -103,11 +103,17 @@ import {
 } from '../../../../shared/utils/viewportInteractions.ts';
 import { useAutoDismissNotice } from '../../hooks/useAutoDismissNotice.ts';
 import { dataService } from '../../services/httpDataService.ts';
-import { CleaningModelManager } from '../system/CleaningModelManager.tsx';
+import {
+  InlineBuiltInOptionCard,
+  InlineModelOptionCard,
+} from '../system/InlineModelSelector.tsx';
+import {
+  getModelDisplayName,
+  toModelCardItemFromCleaning,
+} from '../system/modelPresentation.ts';
 import { Button } from '../ui/Button.tsx';
 import { ColorPicker } from '../ui/ColorPicker.tsx';
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx';
-import { Modal } from '../ui/Modal.tsx';
 import { NoticeBanner } from '../ui/NoticeBanner.tsx';
 import { PageNavigator } from '../ui/PageNavigator.tsx';
 import { BatchDetectionModal } from './BatchDetectionModal.tsx';
@@ -184,7 +190,11 @@ export function CleaningWorkspaceView({
   );
   const [previewVersionId, setPreviewVersionId] = useState<string | null>(null);
   const pageLoadSeqRef = useRef(0);
-  const [modelsModalOpen, setModelsModalOpen] = useState(false);
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
+  const [segmentSectionOpen, setSegmentSectionOpen] = useState(true);
+  const [inpaintingSectionOpen, setInpaintingSectionOpen] = useState(true);
+  const [detectorPickerOpen, setDetectorPickerOpen] = useState<boolean | null>(null);
+  const [inpainterPickerOpen, setInpainterPickerOpen] = useState<boolean | null>(null);
   const [selectedStrategy, setSelectedStrategy] =
     useState<CleaningInpaintStrategy>('lama_manga_onnx');
   const [mergeNearbyPx, setMergeNearbyPx] = useState(6);
@@ -384,9 +394,38 @@ export function CleaningWorkspaceView({
     }
   }, []);
 
+  const refreshRuntimeModels = useCallback(async () => {
+    try {
+      const overview = await dataService.phase7a.getRuntimeOverview();
+      setRuntimeOverview(overview);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
   useEffect(() => {
     void loadRuntime();
   }, [loadRuntime]);
+
+  const hasActiveModelDownload = useMemo(
+    () =>
+      Boolean(
+        runtimeOverview?.models.some(
+          (m) =>
+            m.downloadState.status === 'downloading' ||
+            m.downloadState.status === 'verifying'
+        )
+      ),
+    [runtimeOverview]
+  );
+
+  useEffect(() => {
+    if (!hasActiveModelDownload) return;
+    const timer = window.setInterval(() => {
+      void refreshRuntimeModels();
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, [hasActiveModelDownload, refreshRuntimeModels]);
 
   useEffect(() => {
     return () => {
@@ -1980,8 +2019,39 @@ export function CleaningWorkspaceView({
     );
   }, [runtimeOverview]);
 
+  const detectorModels = useMemo(
+    () => runtimeOverview?.models.filter((m) => m.kind === 'detector') ?? [],
+    [runtimeOverview]
+  );
+
+  const inpainterModels = useMemo(
+    () => runtimeOverview?.models.filter((m) => m.kind === 'inpainter') ?? [],
+    [runtimeOverview]
+  );
+
+  const runCleaningModelAction = async (
+    modelId: string,
+    fn: () => Promise<unknown>,
+    successMessage?: string
+  ) => {
+    setBusyModelId(modelId);
+    setError(null);
+    try {
+      await fn();
+      await refreshRuntimeModels();
+      if (successMessage) {
+        setNotice(successMessage);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Model action failed.');
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
   const handleSelectDetectorModel = async (modelId: string) => {
     if (!runtimeOverview) return;
+    setBusyModelId(modelId);
     setError(null);
     try {
       await dataService.settings.update({
@@ -1992,18 +2062,24 @@ export function CleaningWorkspaceView({
       });
       await loadRuntime();
       const target = runtimeOverview.models.find((m) => m.id === modelId);
-      setNotice(`Active detection model switched to ${target?.name ?? modelId}.`);
+      setNotice(
+        `Active detection model switched to ${target ? getModelDisplayName(target) : modelId}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to switch detector model.');
+    } finally {
+      setBusyModelId(null);
     }
   };
 
   const handleSelectInpainterModel = async (modelId: string) => {
     if (!runtimeOverview) return;
+    setBusyModelId(modelId);
     setError(null);
     try {
       const strategy: CleaningInpaintStrategy =
         modelId === 'aot-inpainting-onnx' ? 'aot_inpainting_onnx' : 'lama_manga_onnx';
+      setSelectedStrategy(strategy);
       await dataService.settings.update({
         cleaning_config: {
           ...runtimeOverview.config,
@@ -2012,8 +2088,35 @@ export function CleaningWorkspaceView({
         },
       });
       await loadRuntime();
+      const target = runtimeOverview.models.find((m) => m.id === modelId);
+      setNotice(
+        `Active inpainting model switched to ${target ? getModelDisplayName(target) : modelId}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to switch inpainter model.');
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  const handleSelectFlatFill = async () => {
+    if (!runtimeOverview) return;
+    setBusyModelId('flat_background_fill');
+    setError(null);
+    try {
+      setSelectedStrategy('flat_background_fill');
+      await dataService.settings.update({
+        cleaning_config: {
+          ...runtimeOverview.config,
+          inpaintStrategy: 'flat_background_fill',
+        },
+      });
+      await loadRuntime();
+      setNotice('Switched inpainting to built-in Flat-Background Fill.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to switch to Flat-Background Fill.');
+    } finally {
+      setBusyModelId(null);
     }
   };
 
@@ -3607,18 +3710,10 @@ export function CleaningWorkspaceView({
                 >
                   <RefreshCw className="h-3 w-3" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setModelsModalOpen(true)}
-                  className="inline-flex items-center gap-1 rounded border border-[#2B3544] bg-[#0B0D11] px-2 py-0.5 text-[11px] text-[#E6EDF3] hover:border-[#3B82F6] whitespace-nowrap"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>Models</span>
-                </button>
                 {onOpenSettings ? (
                   <button
                     type="button"
-                    title="AI Cleaning Settings"
+                    title="Global AI Cleaning Settings"
                     onClick={onOpenSettings}
                     className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#2B3544] bg-[#0B0D11] text-[#9AA5B4] hover:border-[#3B82F6] hover:text-[#E6EDF3]"
                   >
@@ -3644,10 +3739,8 @@ export function CleaningWorkspaceView({
                     )}
                     <span className="max-w-[190px] truncate" title={activeDetectorModel?.name}>
                       {activeDetectorModel?.installed
-                        ? activeDetectorModel.capability === 'instance_segmentation'
-                          ? 'RF-DETR Seg 2XL (Seg)'
-                          : activeDetectorModel.fileName
-                        : 'Not downloaded'}
+                        ? getModelDisplayName(activeDetectorModel)
+                        : 'Not installed'}
                     </span>
                   </span>
                 </div>
@@ -3668,25 +3761,42 @@ export function CleaningWorkspaceView({
                     )}
                     <span className="max-w-[190px] truncate">
                       {selectedStrategy === 'flat_background_fill'
-                        ? 'Flat-Fill (No AI)'
+                        ? 'Flat-Background Fill'
                         : activeInpainterModel?.installed
-                          ? activeInpainterModel.fileName
-                          : 'Not downloaded'}
+                          ? getModelDisplayName(activeInpainterModel)
+                          : 'Not installed'}
                     </span>
                   </span>
                 </div>
                 {activeDetectorModel && !activeDetectorModel.installed ? (
                   <div className="mt-1 space-y-1 rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-2 text-[11px] text-[#FDE68A]">
                     <p className="leading-snug">
-                      <span className="font-medium">{activeDetectorModel.name}</span> is not downloaded yet.
+                      <span className="font-medium">{getModelDisplayName(activeDetectorModel)}</span> is not installed yet.
                     </p>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setModelsModalOpen(true)}
-                        className="rounded border border-[#F59E0B]/50 bg-[#0B0D11]/80 px-2 py-0.5 text-[11px] font-medium text-[#FDE68A] hover:bg-[#0B0D11]"
+                        disabled={
+                          busyModelId === activeDetectorModel.id ||
+                          activeDetectorModel.downloadState.status === 'downloading' ||
+                          activeDetectorModel.downloadState.status === 'verifying'
+                        }
+                        onClick={() => {
+                          setInspectorTab('pipeline');
+                          setSegmentSectionOpen(true);
+                          setDetectorPickerOpen(true);
+                          void runCleaningModelAction(activeDetectorModel.id, () =>
+                            dataService.phase7a.startModelDownload(activeDetectorModel.id)
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/50 bg-[#0B0D11]/80 px-2 py-0.5 text-[11px] font-medium text-[#FDE68A] hover:bg-[#0B0D11] disabled:opacity-50"
                       >
-                        Download in Model Manager
+                        <Download className="h-3 w-3" />
+                        <span>
+                          {activeDetectorModel.downloadState.status === 'downloading'
+                            ? `Downloading ${activeDetectorModel.downloadState.progress}%`
+                            : 'Download Detector'}
+                        </span>
                       </button>
                       {installedAlternativeDetector ? (
                         <button
@@ -3694,7 +3804,7 @@ export function CleaningWorkspaceView({
                           onClick={() => void handleSelectDetectorModel(installedAlternativeDetector.id)}
                           className="rounded border border-[#2B3544] bg-[#0B0D11]/80 px-2 py-0.5 text-[11px] text-[#E6EDF3] hover:border-[#3B82F6]"
                         >
-                          Switch to {installedAlternativeDetector.version}
+                          Use {getModelDisplayName(installedAlternativeDetector)}
                         </button>
                       ) : null}
                     </div>
@@ -3731,58 +3841,162 @@ export function CleaningWorkspaceView({
             {inspectorTab === 'pipeline' ? (
               <>
                 {/* Stage 1: Comic Text Detection & Instance Segmentation */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#E6EDF3]">
-                      1. {activeDetectorModel?.capability === 'instance_segmentation'
-                        ? 'Segment Text & Layout'
-                        : 'Detect Text & Bubbles'}
-                    </span>
-                    <span className="font-mono-tabular text-[11px] text-[#9AA5B4]">
-                      {cleaningState?.summary.detections_count ?? 0} found
-                      {(cleaningState?.summary.segmentation_masks_count ?? 0) > 0
-                        ? ` · ${cleaningState?.summary.segmentation_masks_count} masks`
-                        : ''}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="w-full justify-center"
-                      disabled={startingJob || hasRunningJob || !activeDetectorModel?.installed}
-                      title={
-                        activeDetectorModel?.installed
-                          ? activeDetectorModel.capability === 'instance_segmentation'
-                            ? 'Run Koharu RF-DETR Seg 2XL to segment text, onomatopoeia, bubble, and panel contours'
-                            : 'Run RT-DETR-v2 bounding-box detection for text_bubble, text_free, and bubble regions'
-                          : 'Download the selected detector model in Model Manager or switch to an installed alternative.'
-                      }
-                      onClick={() => void handleRunDetection()}
-                    >
-                      <ScanSearch className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">
-                        {activeDetectorModel?.capability === 'instance_segmentation'
-                          ? 'Detect & Segment'
-                          : 'Detect Regions'}
-                      </span>
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="w-full justify-center"
-                      onClick={() => setBatchModalOpen(true)}
-                      title="Run text detection and segmentation sequentially across all pages in this chapter or work"
-                    >
-                      <Layers className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">
-                        {batchJob && ACTIVE_BATCH_STATUSES.has(batchJob.status)
-                          ? `Batch (${batchJob.completed_pages + batchJob.skipped_pages + batchJob.failed_pages}/${batchJob.total_pages})`
-                          : 'Batch All Pages'}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
+                {(() => {
+                  const isDetectorPickerVisible =
+                    detectorPickerOpen ??
+                    Boolean(activeDetectorModel && !activeDetectorModel.installed);
+                  return (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        aria-expanded={segmentSectionOpen}
+                        onClick={() => setSegmentSectionOpen((prev) => !prev)}
+                        className="flex w-full items-center justify-between gap-2 rounded py-0.5 text-left text-xs transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#3B82F6]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#E6EDF3]">
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-[#9AA5B4] transition-transform duration-150 ${
+                              segmentSectionOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                          <span className="truncate">
+                            1.{' '}
+                            {activeDetectorModel?.capability === 'instance_segmentation'
+                              ? 'Segment Text & Layout'
+                              : 'Detect Text & Bubbles'}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono-tabular text-[11px] text-[#9AA5B4]">
+                          {cleaningState?.summary.detections_count ?? 0} found
+                          {(cleaningState?.summary.segmentation_masks_count ?? 0) > 0
+                            ? ` · ${cleaningState?.summary.segmentation_masks_count} masks`
+                            : ''}
+                        </span>
+                      </button>
+
+                      {segmentSectionOpen ? (
+                        <div className="space-y-2">
+                          {/* Inline Detection Model Selector */}
+                          {detectorModels.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="truncate text-[#9AA5B4]">
+                                  Model:{' '}
+                                  <span className="font-medium text-[#E6EDF3]">
+                                    {activeDetectorModel
+                                      ? getModelDisplayName(activeDetectorModel)
+                                      : 'None'}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-expanded={isDetectorPickerVisible}
+                                  onClick={() =>
+                                    setDetectorPickerOpen(!isDetectorPickerVisible)
+                                  }
+                                  className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[#93C5FD] transition-colors hover:text-[#BFDBFE]"
+                                >
+                                  <span>
+                                    {isDetectorPickerVisible ? 'Hide models' : 'Change model'}
+                                  </span>
+                                  <ChevronDown
+                                    className={`h-3 w-3 transition-transform duration-150 ${
+                                      isDetectorPickerVisible ? 'rotate-180' : ''
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+
+                              {isDetectorPickerVisible ? (
+                                <div className="space-y-1.5">
+                                  {detectorModels.map((model) => {
+                                    const isSelected =
+                                      runtimeOverview?.config.detectorModelId === model.id;
+                                    return (
+                                      <InlineModelOptionCard
+                                        key={model.id}
+                                        model={toModelCardItemFromCleaning(model, isSelected)}
+                                        busy={busyModelId === model.id}
+                                        onSelect={() => void handleSelectDetectorModel(model.id)}
+                                        onDownload={() =>
+                                          void runCleaningModelAction(model.id, () =>
+                                            dataService.phase7a.startModelDownload(model.id)
+                                          )
+                                        }
+                                        onPause={() =>
+                                          void runCleaningModelAction(model.id, () =>
+                                            dataService.phase7a.pauseModelDownload(model.id)
+                                          )
+                                        }
+                                        onCancel={() =>
+                                          void runCleaningModelAction(model.id, () =>
+                                            dataService.phase7a.cancelModelDownload(model.id)
+                                          )
+                                        }
+                                        onValidate={() =>
+                                          void runCleaningModelAction(model.id, () =>
+                                            dataService.phase7a.validateModel(model.id)
+                                          )
+                                        }
+                                        onRemove={() =>
+                                          void runCleaningModelAction(
+                                            model.id,
+                                            () => dataService.phase7a.removeModel(model.id),
+                                            `Removed local files for "${getModelDisplayName(model)}".`
+                                          )
+                                        }
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full justify-center"
+                              disabled={
+                                startingJob || hasRunningJob || !activeDetectorModel?.installed
+                              }
+                              title={
+                                activeDetectorModel?.installed
+                                  ? activeDetectorModel.capability === 'instance_segmentation'
+                                    ? 'Run Koharu RF-DETR Seg 2XL to segment text, onomatopoeia, bubble, and panel contours'
+                                    : 'Run RT-DETR-v2 bounding-box detection for text_bubble, text_free, and bubble regions'
+                                  : 'Download the selected detector model above or select an installed alternative.'
+                              }
+                              onClick={() => void handleRunDetection()}
+                            >
+                              <ScanSearch className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                {activeDetectorModel?.capability === 'instance_segmentation'
+                                  ? 'Detect & Segment'
+                                  : 'Detect Regions'}
+                              </span>
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full justify-center"
+                              onClick={() => setBatchModalOpen(true)}
+                              title="Run text detection and segmentation sequentially across all pages in this chapter or work"
+                            >
+                              <Layers className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                {batchJob && ACTIVE_BATCH_STATUSES.has(batchJob.status)
+                                  ? `Batch (${batchJob.completed_pages + batchJob.skipped_pages + batchJob.failed_pages}/${batchJob.total_pages})`
+                                  : 'Batch All Pages'}
+                              </span>
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
 
                 {/* Stage 2: Class Selection & Circular Mask Expansion (0–15 px) */}
                 <div className="space-y-2 border-t border-[#222A36] pt-2.5">
@@ -3927,53 +4141,182 @@ export function CleaningWorkspaceView({
                   </p>
                 </div>
 
-                {/* Stage 3: Inpainting / Flat-Fill */}
-                <div className="space-y-2 border-t border-[#222A36] pt-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#E6EDF3]">3. Run Inpainting</span>
-                    <span className="text-[11px] text-[#6C7787]">Uses current mask</span>
-                  </div>
+                {/* Stage 3: Inpainting Model Selection & Execution */}
+                {(() => {
+                  const activeInpaintingLabel =
+                    selectedStrategy === 'flat_background_fill'
+                      ? 'Flat-Background Fill'
+                      : activeInpainterModel
+                        ? getModelDisplayName(activeInpainterModel)
+                        : 'Not installed';
+                  const activeInpaintingReady =
+                    selectedStrategy === 'flat_background_fill' ||
+                    Boolean(activeInpainterModel?.installed);
+                  const isInpainterPickerVisible =
+                    inpainterPickerOpen ??
+                    Boolean(
+                      selectedStrategy !== 'flat_background_fill' &&
+                        activeInpainterModel &&
+                        !activeInpainterModel.installed
+                    );
+                  return (
+                    <div className="space-y-2 border-t border-[#222A36] pt-2.5">
+                      <button
+                        type="button"
+                        aria-expanded={inpaintingSectionOpen}
+                        onClick={() => setInpaintingSectionOpen((prev) => !prev)}
+                        className="flex w-full items-center justify-between gap-2 rounded py-0.5 text-left text-xs transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#3B82F6]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#E6EDF3]">
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-[#9AA5B4] transition-transform duration-150 ${
+                              inpaintingSectionOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                          <span className="truncate">3. Run Inpainting</span>
+                        </span>
+                        <span
+                          className={`max-w-[160px] shrink-0 truncate font-mono-tabular text-[11px] ${
+                            inpaintingSectionOpen
+                              ? 'text-[#6C7787]'
+                              : activeInpaintingReady
+                                ? 'text-[#9AA5B4]'
+                                : 'text-[#FDE68A]'
+                          }`}
+                          title={activeInpaintingLabel}
+                        >
+                          {inpaintingSectionOpen
+                            ? 'Uses current mask'
+                            : activeInpaintingReady
+                              ? activeInpaintingLabel
+                              : 'Not installed'}
+                        </span>
+                      </button>
 
-                  <select
-                    value={selectedStrategy}
-                    aria-label="Inpainting strategy"
-                    onChange={(e) => setSelectedStrategy(e.target.value as CleaningInpaintStrategy)}
-                    className="h-8 w-full rounded border border-[#2B3544] bg-[#0B0D11] px-2 text-xs text-[#E6EDF3] focus:border-[#3B82F6] focus:outline-none"
-                  >
-                    <option value="lama_manga_onnx">LaMa Manga ONNX (Primary Quality)</option>
-                    <option value="aot_inpainting_onnx">AOT Inpainting ONNX (Fast / Small)</option>
-                    <option value="flat_background_fill">
-                      Flat-Background Fill (Uniform Bubbles Only)
-                    </option>
-                  </select>
+                      {inpaintingSectionOpen ? (
+                        <div className="space-y-2">
+                          {/* Compact Collapsible Inline Inpainting Model Selector */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="truncate text-[#9AA5B4]">
+                                Model:{' '}
+                                <span className="font-medium text-[#E6EDF3]">
+                                  {activeInpaintingLabel}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                aria-expanded={isInpainterPickerVisible}
+                                onClick={() =>
+                                  setInpainterPickerOpen(!isInpainterPickerVisible)
+                                }
+                                className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[#93C5FD] transition-colors hover:text-[#BFDBFE]"
+                              >
+                                <span>
+                                  {isInpainterPickerVisible ? 'Hide models' : 'Change model'}
+                                </span>
+                                <ChevronDown
+                                  className={`h-3 w-3 transition-transform duration-150 ${
+                                    isInpainterPickerVisible ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </button>
+                            </div>
 
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="w-full justify-center"
-                    disabled={
-                      startingJob ||
-                      hasRunningJob ||
-                      (!cleaningState?.active_mask && !maskDirty) ||
-                      (selectedStrategy !== 'flat_background_fill' && !activeInpainterModel?.installed)
-                    }
-                    title={
-                      selectedStrategy !== 'flat_background_fill' && !activeInpainterModel?.installed
-                        ? 'Download the selected ONNX inpainting model via Models, or switch to Flat-Background Fill.'
-                        : !cleaningState?.active_mask && !maskDirty
-                          ? 'Generate or paint and save a mask first.'
-                          : 'Run inpainting on Original image using the current mask'
-                    }
-                    onClick={() => void handleRunInpainting()}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>
-                      {selectedStrategy === 'flat_background_fill'
-                        ? 'Run Flat-Background Fill'
-                        : 'Run Neural Inpainting'}
-                    </span>
-                  </Button>
-                </div>
+                            {isInpainterPickerVisible ? (
+                              <div
+                                className="space-y-1.5"
+                                role="group"
+                                aria-label="Inpainting models"
+                              >
+                                {inpainterModels.map((model) => {
+                                  const isSelected =
+                                    selectedStrategy !== 'flat_background_fill' &&
+                                    (selectedStrategy === 'aot_inpainting_onnx'
+                                      ? model.id === 'aot-inpainting-onnx'
+                                      : model.id === 'lama-manga-onnx');
+                                  return (
+                                    <InlineModelOptionCard
+                                      key={model.id}
+                                      model={toModelCardItemFromCleaning(model, isSelected)}
+                                      busy={busyModelId === model.id}
+                                      onSelect={() => void handleSelectInpainterModel(model.id)}
+                                      onDownload={() =>
+                                        void runCleaningModelAction(model.id, () =>
+                                          dataService.phase7a.startModelDownload(model.id)
+                                        )
+                                      }
+                                      onPause={() =>
+                                        void runCleaningModelAction(model.id, () =>
+                                          dataService.phase7a.pauseModelDownload(model.id)
+                                        )
+                                      }
+                                      onCancel={() =>
+                                        void runCleaningModelAction(model.id, () =>
+                                          dataService.phase7a.cancelModelDownload(model.id)
+                                        )
+                                      }
+                                      onValidate={() =>
+                                        void runCleaningModelAction(model.id, () =>
+                                          dataService.phase7a.validateModel(model.id)
+                                        )
+                                      }
+                                      onRemove={() =>
+                                        void runCleaningModelAction(
+                                          model.id,
+                                          () => dataService.phase7a.removeModel(model.id),
+                                          `Removed local files for "${getModelDisplayName(model)}".`
+                                        )
+                                      }
+                                    />
+                                  );
+                                })}
+
+                                <InlineBuiltInOptionCard
+                                  name="Flat-Background Fill"
+                                  description="Fast deterministic fill for solid speech bubbles with border protection. No download needed."
+                                  details="Samples border pixels around each masked region and fills solid interiors cleanly without running neural inference. Regions with high border variance (textured artwork or screentones) are protected from flat overpainting; use LaMa or AOT for illustrated backgrounds."
+                                  selected={selectedStrategy === 'flat_background_fill'}
+                                  busy={busyModelId === 'flat_background_fill'}
+                                  onSelect={() => void handleSelectFlatFill()}
+                                />
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            className="w-full justify-center"
+                            disabled={
+                              startingJob ||
+                              hasRunningJob ||
+                              (!cleaningState?.active_mask && !maskDirty) ||
+                              (selectedStrategy !== 'flat_background_fill' &&
+                                !activeInpainterModel?.installed)
+                            }
+                            title={
+                              selectedStrategy !== 'flat_background_fill' &&
+                              !activeInpainterModel?.installed
+                                ? 'Download or select an installed inpainting model above, or select Flat-Background Fill.'
+                                : !cleaningState?.active_mask && !maskDirty
+                                  ? 'Generate or paint and save a mask first.'
+                                  : 'Run inpainting on Original image using the current mask'
+                            }
+                            onClick={() => void handleRunInpainting()}
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>
+                              {selectedStrategy === 'flat_background_fill'
+                                ? 'Run Flat-Background Fill'
+                                : 'Run Neural Inpainting'}
+                            </span>
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
 
                 {/* Live / Recent Job Status Strip */}
                 {latestJob ? (
@@ -4259,31 +4602,6 @@ export function CleaningWorkspaceView({
           </span>
         }
       />
-
-      <Modal
-        open={modelsModalOpen}
-        onClose={() => {
-          setModelsModalOpen(false);
-          void loadRuntime();
-        }}
-        title="Cleaning ONNX Model Manager"
-        description="Download, verify, and manage local ONNX Runtime models for comic text detection and manga inpainting. All inference executes locally in Node.js."
-        maxWidthClass="max-w-4xl"
-      >
-        <CleaningModelManager
-          activeDetectorModelId={runtimeOverview?.config.detectorModelId}
-          activeInpainterModelId={runtimeOverview?.config.inpainterModelId}
-          onSelectDetector={(modelId) => {
-            void handleSelectDetectorModel(modelId);
-          }}
-          onSelectInpainter={(modelId) => {
-            void handleSelectInpainterModel(modelId);
-          }}
-          onModelsChanged={() => {
-            void loadRuntime();
-          }}
-        />
-      </Modal>
 
       <BatchDetectionModal
         open={batchModalOpen}

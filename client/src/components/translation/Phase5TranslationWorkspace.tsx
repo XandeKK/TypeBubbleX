@@ -14,7 +14,6 @@ import {
   RefreshCw,
   RotateCcw,
   ScanText,
-  Settings,
   SquareDashedMousePointer,
   Trash2,
   XCircle,
@@ -72,6 +71,7 @@ import { PageNavigator } from '../ui/PageNavigator.tsx';
 import { ResizableSplitPane } from '../ui/ResizableSplitPane.tsx';
 import { HighlightedSourceText } from './HighlightedSourceText.tsx';
 import { RegionDetectionCanvas, type RegionCanvasTool } from './RegionDetectionCanvas.tsx';
+import { TranslationModelsPanel } from './TranslationModelsPanel.tsx';
 import {
   ToolbarDivider,
   WorkspacePanelTabs,
@@ -97,7 +97,7 @@ interface Phase5TranslationWorkspaceProps {
 }
 
 type ContextDrawerTab = 'neighbors' | 'glossary' | 'characters' | 'locations' | 'legacy';
-type TranslationRightTab = 'translate' | 'regions' | 'reference';
+type TranslationRightTab = 'translate' | 'regions' | 'reference' | 'models';
 
 export function Phase5TranslationWorkspace({
   project,
@@ -1114,11 +1114,15 @@ export function Phase5TranslationWorkspace({
             {providersStatus ? (
               <button
                 type="button"
-                onClick={onOpenAiSettings}
-                className="inline-flex h-7 items-center gap-1.5 rounded border border-[#222A36] bg-[#0B0E14] px-2 text-[11px] text-[#8B97A8] transition-colors hover:border-[#323E52] hover:text-[#E6EDF3]"
-                title="Open Settings & Model Manager to install Koharu RF-DETR Seg 2XL or OCR models"
+                onClick={() => setRightPaneTab('models')}
+                className={`inline-flex h-7 items-center gap-1.5 rounded border px-2 text-[11px] transition-colors whitespace-nowrap ${
+                  rightPaneTab === 'models'
+                    ? 'border-[#3B82F6]/60 bg-[#141A24] text-[#E6EDF3]'
+                    : 'border-[#222A36] bg-[#0B0E14] text-[#8B97A8] hover:border-[#323E52] hover:text-[#E6EDF3]'
+                }`}
+                title="Manage detection and OCR models directly in Translation"
               >
-                <Settings className="h-3 w-3 shrink-0" />
+                <Cpu className="h-3 w-3 shrink-0" />
                 <span>
                   RF-DETR:{' '}
                   <strong
@@ -1231,15 +1235,13 @@ export function Phase5TranslationWorkspace({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
             <span>
               <strong>Koharu RF-DETR Seg 2XL</strong> is not installed. Bubble detection requires
-              this model (no YOLO fallback or automatic download). Install it via Model Manager.
+              this model (no YOLO fallback or automatic download).
             </span>
           </div>
-          {onOpenAiSettings ? (
-            <Button variant="secondary" size="xs" onClick={onOpenAiSettings}>
-              <Settings className="h-3.5 w-3.5" />
-              <span>Open Model Manager</span>
-            </Button>
-          ) : null}
+          <Button variant="secondary" size="xs" onClick={() => setRightPaneTab('models')}>
+            <Cpu className="h-3.5 w-3.5" />
+            <span>Manage Models</span>
+          </Button>
         </div>
       ) : null}
 
@@ -1250,16 +1252,14 @@ export function Phase5TranslationWorkspace({
             <span>
               Active detector (<strong>{providersStatus.detection.label}</strong>) does not provide
               RF-DETR Class-2 speech bubble bounding boxes; using its native detection bounds.
-              Switch to <strong>Koharu RF-DETR Seg 2XL</strong> in AI Settings for full
-              bubble-bounded Translation regions.
+              Select <strong>Koharu RF-DETR Seg 2XL</strong> in Models for full bubble-bounded
+              Translation regions.
             </span>
           </div>
-          {onOpenAiSettings ? (
-            <Button variant="secondary" size="xs" onClick={onOpenAiSettings}>
-              <Settings className="h-3.5 w-3.5" />
-              <span>AI Settings</span>
-            </Button>
-          ) : null}
+          <Button variant="secondary" size="xs" onClick={() => setRightPaneTab('models')}>
+            <Cpu className="h-3.5 w-3.5" />
+            <span>Open Models</span>
+          </Button>
         </div>
       ) : null}
 
@@ -1319,6 +1319,7 @@ export function Phase5TranslationWorkspace({
                 { id: 'translate', label: 'Translate' },
                 { id: 'regions', label: 'Regions & OCR', count: regions.length },
                 { id: 'reference', label: 'Reference' },
+                { id: 'models', label: 'Models' },
               ]}
               rightSlot={
                 regions.length > 0 ? (
@@ -2259,7 +2260,7 @@ export function Phase5TranslationWorkspace({
                   </section>
                 ) : null}
               </div>
-            ) : (
+            ) : rightPaneTab === 'reference' ? (
               /* TAB 3: Full-Height Reference Context (Neighbors, Glossary, Characters, Locations, Legacy) */
               <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-[#0B0D11]/60">
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#222A36] bg-[#12161D] px-3 py-2">
@@ -2406,6 +2407,22 @@ export function Phase5TranslationWorkspace({
                   )}
                 </div>
               </div>
+            ) : (
+              <TranslationModelsPanel
+                providersStatus={providersStatus}
+                onModelsUpdated={async () => {
+                  await loadProviders();
+                  if (pageId) {
+                    const bubblePayload = await dataService.phase5
+                      .listBubbles(project.id, chapterId, pageId)
+                      .catch(() => null);
+                    if (bubblePayload) {
+                      setBubblesState(bubblePayload);
+                    }
+                  }
+                }}
+                onOpenAiSettings={onOpenAiSettings}
+              />
             )}
           </div>
         }

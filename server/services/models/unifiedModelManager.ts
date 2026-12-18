@@ -173,6 +173,7 @@ export class UnifiedModelManager {
 
     if (entry.provider === 'paddle_ocr_onnx') {
       const ocrCfg = settingsService.getOcrConfig();
+      if (ocrCfg.providerId !== 'paddle_ocr_onnx') return false;
       if (entry.task === 'paddle_ocr_det') {
         const det = entry.artifacts.find((a) => a.role === 'det_onnx');
         if (!det) return false;

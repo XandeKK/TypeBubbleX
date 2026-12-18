@@ -1045,13 +1045,29 @@ export function SettingsView({ settings, onSettingsUpdated }: SettingsViewProps)
           <div className="border-t border-[#222A36] pt-4">
             <div className="mb-3">
               <h3 className="font-display text-sm font-semibold text-[#E6EDF3]">
-                Unified AI Model Manager
+                Download Models
               </h3>
               <p className="mt-0.5 text-xs text-[#9AA5B4]">
-                Manage Image Cleaning, Manga OCR, PaddleOCR components, and your local YOLO detection weights in one place. Activating a model automatically updates the corresponding provider paths above.
+                Download and manage local ONNX models for detection, image cleaning, and OCR.
               </p>
             </div>
             <UnifiedModelManager
+              activeInpaintStrategy={cleaning.inpaintStrategy}
+              onSelectFlatFill={async () => {
+                const nextCleaning = {
+                  ...cleaning,
+                  inpaintStrategy: 'flat_background_fill' as const,
+                };
+                updateCleaning({ inpaintStrategy: 'flat_background_fill' });
+                try {
+                  const res = await dataService.settings.update({
+                    cleaning_config: nextCleaning,
+                  });
+                  onSettingsUpdated(res.settings);
+                } catch {
+                  // Keep local form update if persistence fails
+                }
+              }}
               onModelActivated={async () => {
                 try {
                   const latest = await dataService.settings.get();
