@@ -17,6 +17,8 @@ export class RendererManager {
   private onContextRestoredCallback: (() => void) | null = null;
   private contextLost = false;
   private destroyed = false;
+  private lastHostWidth = 0;
+  private lastHostHeight = 0;
 
   private readonly handleWebGLContextLost = (event: Event): void => {
     event.preventDefault();
@@ -59,7 +61,7 @@ export class RendererManager {
       autoDensity: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       preference: 'webgl',
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
     });
 
     if (this.destroyed) {
@@ -79,9 +81,17 @@ export class RendererManager {
     canvas.addEventListener('webglcontextrestored', this.handleWebGLContextRestored, false);
     hostElement.appendChild(canvas);
 
+    this.lastHostWidth = hostElement.clientWidth;
+    this.lastHostHeight = hostElement.clientHeight;
+
     this.resizeObserver = new ResizeObserver(() => {
       if (!this.app || !this.hostElement || this.contextLost) return;
-      if (this.hostElement.clientWidth <= 0 || this.hostElement.clientHeight <= 0) return;
+      const nextW = this.hostElement.clientWidth;
+      const nextH = this.hostElement.clientHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+      if (nextW === this.lastHostWidth && nextH === this.lastHostHeight) return;
+      this.lastHostWidth = nextW;
+      this.lastHostHeight = nextH;
       this.app.resize();
       this.onAfterResizeCallback?.();
       this.requestRender();

@@ -18,7 +18,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type {
   EditorLayer,
   EditorPageBackground,
@@ -29,6 +29,7 @@ import { isMaskCapableLayer } from '../../editor/LayerManager.ts';
 
 interface EditorLayersPanelProps {
   engine: EditorEngine;
+  layers: EditorLayer[];
   selectedIds: string[];
   maskEditLayerId?: string | null;
   pageBackground?: EditorPageBackground;
@@ -53,8 +54,9 @@ function LayerTypeIcon({ layer }: { layer: EditorLayer }) {
   );
 }
 
-export function EditorLayersPanel({
+export const EditorLayersPanel = memo(function EditorLayersPanel({
   engine,
+  layers,
   selectedIds,
   maskEditLayerId = null,
   pageBackground,
@@ -98,7 +100,7 @@ export function EditorLayersPanel({
           ) : (
             <ChevronDown className="h-3.5 w-3.5 text-[#9AA5B4]" />
           )}
-          <span>Layers ({engine.document.getData().layers.length})</span>
+          <span>Layers ({layers.length})</span>
         </button>
 
         {!collapsed ? (
@@ -467,4 +469,4 @@ export function EditorLayersPanel({
       ) : null}
     </div>
   );
-}
+});

@@ -83,10 +83,29 @@ export interface EditorEngineSnapshot {
   webglContextLost: boolean;
 }
 
+export interface AutoSaveConfig {
+  debounceMs: number;
+  minIntervalMs: number;
+  maxDirtyWaitMs: number;
+}
+
+export const DEFAULT_AUTOSAVE_CONFIG: AutoSaveConfig = {
+  debounceMs: 2500,
+  minIntervalMs: 5000,
+  maxDirtyWaitMs: 15000,
+};
+
+export interface ViewportSnapshot {
+  viewport: ViewportTransform;
+  zoomPercent: number;
+}
+
 export interface EditorEngineCallbacks {
   resolveAssetUrl: (assetId: string) => string | null;
   onAutoSave?: (document: EditorDocumentData) => Promise<void> | void;
   onImportImageFiles?: (files: File[], dropPoint?: DocumentPoint) => Promise<void> | void;
+  onRequestManualSave?: () => void;
+  autoSaveConfig?: Partial<AutoSaveConfig>;
 }
 
 export class EditorEngine implements InputEngineHost {
@@ -102,7 +121,10 @@ export class EditorEngine implements InputEngineHost {
   public readonly input: InputManager;
 
   private readonly callbacks: EditorEngineCallbacks;
+  private readonly autoSaveConfig: AutoSaveConfig;
   private hostElement: HTMLElement | null = null;
+  private cachedHostRect: { left: number; top: number; width: number; height: number } | null = null;
+  private pointerInteractionActive = false;
   private viewport: ViewportTransform = { x: 48, y: 36, scale: 0.45 };
   private marqueeRect: DocumentBounds | null = null;
   private drawMode: 'marquee' | 'text_draw' | null = null;
@@ -113,9 +135,15 @@ export class EditorEngine implements InputEngineHost {
   private loadGeneration = 0;
   private mutationVersion = 0;
   private dirty = false;
-  private autoSaveTimer: number | null = null;
+  private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoSaveScheduledForAt: number | null = null;
+  private firstDirtyAt: number | null = null;
+  private lastSaveAt = 0;
   private cursorEmitRafId: number | null = null;
+  private viewportEmitRafId: number | null = null;
   private listeners = new Set<() => void>();
+  private viewportListeners = new Set<() => void>();
+  private cursorListeners = new Set<() => void>();
   private unsubFonts: (() => void) | null = null;
   private unsubActiveFontLoads: (() => void) | null = null;
   private readonly fontPinOwnerId = `editor:${crypto.randomUUID()}`;
@@ -134,10 +162,21 @@ export class EditorEngine implements InputEngineHost {
   private perspectiveBackup: { layerId: string; before: PerspectiveConfig } | null = null;
   private originalImagePreview = false;
   private paddingPreviewActive = false;
+  private documentRevision = 0;
+  private cachedDocSnapshotVersion = -1;
+  private cachedDocSnapshot: EditorDocumentData | null = null;
   private snapshotCache: EditorEngineSnapshot;
+  private viewportSnapshotCache: ViewportSnapshot;
 
   constructor(callbacks: EditorEngineCallbacks, initialDoc?: EditorDocumentData) {
     this.callbacks = callbacks;
+    this.autoSaveConfig = {
+      debounceMs: callbacks.autoSaveConfig?.debounceMs ?? DEFAULT_AUTOSAVE_CONFIG.debounceMs,
+      minIntervalMs:
+        callbacks.autoSaveConfig?.minIntervalMs ?? DEFAULT_AUTOSAVE_CONFIG.minIntervalMs,
+      maxDirtyWaitMs:
+        callbacks.autoSaveConfig?.maxDirtyWaitMs ?? DEFAULT_AUTOSAVE_CONFIG.maxDirtyWaitMs,
+    };
     this.document = new EditorDocument(initialDoc);
     const docBrush = this.document.getData().maskBrush;
     this.brushSettings = {
@@ -158,7 +197,15 @@ export class EditorEngine implements InputEngineHost {
       () => this.syncAndRender(false)
     );
     this.input = new InputManager(this);
+    this.viewportSnapshotCache = {
+      viewport: { ...this.viewport },
+      zoomPercent: Math.round(this.viewport.scale * 100),
+    };
     this.snapshotCache = this.buildSnapshot();
+  }
+
+  public getAutoSaveConfig(): AutoSaveConfig {
+    return { ...this.autoSaveConfig };
   }
 
   public getPerformanceMetrics(): ScenePerformanceMetrics {
@@ -184,7 +231,15 @@ export class EditorEngine implements InputEngineHost {
     this.hostElement = hostElement;
     const app = await this.renderer.init(hostElement, {
       onAfterResize: () => {
-        this.syncAndRender(false);
+        this.cachedHostRect = null;
+        this.scene.syncViewportScaleChange(
+          this.document,
+          this.viewport,
+          this.selection.getSelectedIds(),
+          this.marqueeRect,
+          this.buildOverlayState()
+        );
+        this.emitViewportChangeNow();
       },
       onContextLost: () => {
         this.webglContextLost = true;
@@ -241,6 +296,7 @@ export class EditorEngine implements InputEngineHost {
     this.renderer.destroy();
     const app = await this.renderer.init(host, {
       onAfterResize: () => {
+        this.cachedHostRect = null;
         this.syncAndRender(false);
       },
       onContextLost: () => {
@@ -263,13 +319,14 @@ export class EditorEngine implements InputEngineHost {
   public destroy(): void {
     this.destroyed = true;
     this.loadGeneration += 1;
-    if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
-      this.autoSaveTimer = null;
-    }
+    this.cancelPendingAutoSave();
     if (this.cursorEmitRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.cursorEmitRafId);
       this.cursorEmitRafId = null;
+    }
+    if (this.viewportEmitRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.viewportEmitRafId);
+      this.viewportEmitRafId = null;
     }
     this.unsubFonts?.();
     this.unsubFonts = null;
@@ -282,7 +339,10 @@ export class EditorEngine implements InputEngineHost {
     this.assetManager.destroy();
     clearMaskBufferCache();
     this.listeners.clear();
+    this.viewportListeners.clear();
+    this.cursorListeners.clear();
     this.hostElement = null;
+    this.cachedHostRect = null;
     this.initialized = false;
     this.webglContextLost = false;
   }
@@ -298,11 +358,37 @@ export class EditorEngine implements InputEngineHost {
     return this.snapshotCache;
   };
 
+  public subscribeViewport = (listener: () => void): (() => void) => {
+    this.viewportListeners.add(listener);
+    return () => {
+      this.viewportListeners.delete(listener);
+    };
+  };
+
+  public getViewportSnapshot = (): ViewportSnapshot => {
+    return this.viewportSnapshotCache;
+  };
+
+  public subscribeCursor = (listener: () => void): (() => void) => {
+    this.cursorListeners.add(listener);
+    return () => {
+      this.cursorListeners.delete(listener);
+    };
+  };
+
+  public getCursorDocPoint = (): DocumentPoint | null => {
+    return this.cursorDocPoint;
+  };
+
   private buildSnapshot(): EditorEngineSnapshot {
     const labels = this.history.getLabels();
+    if (this.cachedDocSnapshot === null || this.cachedDocSnapshotVersion !== this.documentRevision) {
+      this.cachedDocSnapshot = this.document.getSnapshotData();
+      this.cachedDocSnapshotVersion = this.documentRevision;
+    }
     return {
       initialized: this.initialized,
-      document: this.document.getSnapshotData(),
+      document: this.cachedDocSnapshot,
       selectedIds: this.selection.getSelectedIds(),
       activeTool: this.tools.getActiveTool(),
       effectiveTool: this.tools.getEffectiveTool(),
@@ -333,37 +419,76 @@ export class EditorEngine implements InputEngineHost {
 
   private emitChange(): void {
     if (this.destroyed) return;
-    if (this.cursorEmitRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.cursorEmitRafId);
-      this.cursorEmitRafId = null;
-    }
     this.snapshotCache = this.buildSnapshot();
     for (const listener of this.listeners) {
       listener();
     }
   }
 
-  private scheduleCursorEmit(): void {
-    if (this.destroyed || this.listeners.size === 0) return;
+  private emitViewportChangeNow(): void {
+    if (this.destroyed) return;
+    if (this.viewportEmitRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.viewportEmitRafId);
+      this.viewportEmitRafId = null;
+    }
+    this.viewportSnapshotCache = {
+      viewport: { ...this.viewport },
+      zoomPercent: Math.round(this.viewport.scale * 100),
+    };
+    for (const listener of this.viewportListeners) {
+      listener();
+    }
+  }
+
+  private scheduleViewportEmit(): void {
+    if (this.destroyed) return;
+    this.viewportSnapshotCache = {
+      viewport: { ...this.viewport },
+      zoomPercent: Math.round(this.viewport.scale * 100),
+    };
+    if (this.viewportListeners.size === 0) return;
     if (typeof requestAnimationFrame !== 'function') {
-      this.emitChange();
+      for (const listener of this.viewportListeners) {
+        listener();
+      }
+      return;
+    }
+    if (this.viewportEmitRafId !== null) return;
+    this.viewportEmitRafId = requestAnimationFrame(() => {
+      this.viewportEmitRafId = null;
+      if (this.destroyed) return;
+      for (const listener of this.viewportListeners) {
+        listener();
+      }
+    });
+  }
+
+  private scheduleCursorEmit(): void {
+    if (this.destroyed || this.cursorListeners.size === 0) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      for (const listener of this.cursorListeners) {
+        listener();
+      }
       return;
     }
     if (this.cursorEmitRafId !== null) return;
     this.cursorEmitRafId = requestAnimationFrame(() => {
       this.cursorEmitRafId = null;
-      this.emitChange();
+      if (this.destroyed) return;
+      for (const listener of this.cursorListeners) {
+        listener();
+      }
     });
   }
 
   public loadDocument(data: EditorDocumentData, resetHistory = true): void {
     if (this.destroyed) return;
-    if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
-      this.autoSaveTimer = null;
-    }
+    this.cancelPendingAutoSave();
+    this.firstDirtyAt = null;
+    this.lastSaveAt = 0;
     this.loadGeneration += 1;
     this.mutationVersion = 0;
+    this.documentRevision += 1;
     clearMaskBufferCache();
     this.document.setData(data);
     const docBrush = this.document.getData().maskBrush;
@@ -387,9 +512,9 @@ export class EditorEngine implements InputEngineHost {
     this.assetManager.pruneUnused(this.document.getReferencedAssetIds());
     this.preloadDocumentAssets();
     this.syncDocumentFontPins();
-    this.fitToScreen();
+    this.computeFitViewport();
     this.syncAndRender(false);
-    this.emitChange();
+    this.emitViewportChangeNow();
   }
 
   private preloadDocumentAssets(): void {
@@ -448,17 +573,30 @@ export class EditorEngine implements InputEngineHost {
 
   public cancelPendingAutoSave(): void {
     if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
+      globalThis.clearTimeout(this.autoSaveTimer);
       this.autoSaveTimer = null;
     }
+    this.autoSaveScheduledForAt = null;
   }
 
   public markClean(savedVersion?: number): void {
+    this.lastSaveAt = Date.now();
     if (savedVersion !== undefined && savedVersion !== this.mutationVersion) {
+      // Newer edits arrived while the previous save was in flight: keep dirty=true
+      // and ensure a follow-up autosave is scheduled if not already queued.
+      if (this.dirty && this.autoSaveTimer === null) {
+        this.scheduleAutoSave();
+      }
       return;
     }
     this.dirty = false;
+    this.firstDirtyAt = null;
+    this.cancelPendingAutoSave();
     this.emitChange();
+  }
+
+  public requestManualSave(): void {
+    this.callbacks.onRequestManualSave?.();
   }
 
   public getPageBackground(): EditorPageBackground | undefined {
@@ -561,16 +699,43 @@ export class EditorEngine implements InputEngineHost {
   }
 
   private scheduleAutoSave(): void {
-    if (!this.callbacks.onAutoSave) return;
-    if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
+    if (!this.callbacks.onAutoSave || this.destroyed) return;
+    const now = Date.now();
+    if (this.firstDirtyAt === null) {
+      this.firstDirtyAt = now;
     }
-    this.autoSaveTimer = window.setTimeout(() => {
+
+    const { debounceMs, minIntervalMs, maxDirtyWaitMs } = this.autoSaveConfig;
+    const debounceTarget = now + debounceMs;
+    const minIntervalTarget = this.lastSaveAt > 0 ? this.lastSaveAt + minIntervalMs : 0;
+    const maxWaitTarget = this.firstDirtyAt + maxDirtyWaitMs;
+    const targetTime = Math.min(Math.max(debounceTarget, minIntervalTarget), maxWaitTarget);
+
+    // If an autosave timer is already scheduled to fire at or before maxWaitTarget and
+    // we've hit the max-wait ceiling, do not keep pushing it back.
+    if (
+      this.autoSaveTimer !== null &&
+      this.autoSaveScheduledForAt !== null &&
+      targetTime >= maxWaitTarget &&
+      this.autoSaveScheduledForAt <= maxWaitTarget
+    ) {
+      return;
+    }
+
+    if (this.autoSaveTimer !== null) {
+      globalThis.clearTimeout(this.autoSaveTimer);
+    }
+
+    const delayMs = Math.max(0, targetTime - now);
+    this.autoSaveScheduledForAt = now + delayMs;
+    this.autoSaveTimer = globalThis.setTimeout(() => {
       this.autoSaveTimer = null;
-      if (this.dirty) {
-        void this.callbacks.onAutoSave?.(this.document.cloneData());
-      }
-    }, 900);
+      this.autoSaveScheduledForAt = null;
+      if (this.destroyed || !this.dirty) return;
+      this.lastSaveAt = Date.now();
+      this.firstDirtyAt = null;
+      void this.callbacks.onAutoSave?.(this.document.getData());
+    }, delayMs);
   }
 
   private buildOverlayState(): SceneOverlayState {
@@ -607,6 +772,7 @@ export class EditorEngine implements InputEngineHost {
       this.dirty = true;
       this.scheduleAutoSave();
     }
+    this.documentRevision += 1;
     this.scene.syncDocument(
       this.document,
       this.viewport,
@@ -620,6 +786,7 @@ export class EditorEngine implements InputEngineHost {
 
   public requestRender(): void {
     if (this.destroyed) return;
+    this.documentRevision += 1;
     this.scene.syncDocument(
       this.document,
       this.viewport,
@@ -631,9 +798,63 @@ export class EditorEngine implements InputEngineHost {
     this.emitChange();
   }
 
-  public screenToDocument(clientX: number, clientY: number): DocumentPoint {
-    if (!this.hostElement) return { x: 0, y: 0 };
+  /**
+   * Fast-path frame update during active move/rotate/resize/sub-handle pointer drags:
+   * updates only the transformed layer(s) and selection overlay without full scene teardown
+   * or per-pixel React workspace re-renders.
+   */
+  public renderTransformDragFrame(): void {
+    if (this.destroyed) return;
+    const dragInfo = this.transforms.getActiveDragInfo();
+    if (!dragInfo) {
+      this.requestRender();
+      return;
+    }
+    this.scene.syncTransformDrag(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      dragInfo,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+  }
+
+  public beginPointerInteraction(): void {
+    this.pointerInteractionActive = true;
+    if (this.hostElement) {
+      const rect = this.hostElement.getBoundingClientRect();
+      this.cachedHostRect = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+  }
+
+  public endPointerInteraction(): void {
+    this.pointerInteractionActive = false;
+    this.cachedHostRect = null;
+  }
+
+  private getHostRect(): { left: number; top: number; width: number; height: number } | null {
+    if (!this.hostElement) return null;
+    if (this.pointerInteractionActive && this.cachedHostRect) {
+      return this.cachedHostRect;
+    }
     const rect = this.hostElement.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  public screenToDocument(clientX: number, clientY: number): DocumentPoint {
+    const rect = this.getHostRect();
+    if (!rect) return { x: 0, y: 0 };
     const localX = clientX - rect.left;
     const localY = clientY - rect.top;
     return {
@@ -646,8 +867,7 @@ export class EditorEngine implements InputEngineHost {
     return this.viewport.scale;
   }
 
-  // Navigation controls
-  public fitToScreen(): void {
+  private computeFitViewport(): void {
     const vpSize = this.renderer.getViewportSize();
     const doc = this.document.getData();
     const padding = 48;
@@ -659,7 +879,20 @@ export class EditorEngine implements InputEngineHost {
       x: Math.round((vpSize.width - doc.width * scale) / 2),
       y: Math.round((vpSize.height - doc.height * scale) / 2),
     };
-    this.syncAndRender(false);
+  }
+
+  // Navigation controls (transient interactions — never mark document dirty or rebuild layer tree)
+  public fitToScreen(): void {
+    this.computeFitViewport();
+    this.scene.syncViewportScaleChange(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitViewportChangeNow();
   }
 
   public zoomActualSize(): void {
@@ -670,7 +903,15 @@ export class EditorEngine implements InputEngineHost {
       x: Math.round((vpSize.width - doc.width) / 2),
       y: Math.round((vpSize.height - doc.height) / 2),
     };
-    this.syncAndRender(false);
+    this.scene.syncViewportScaleChange(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitViewportChangeNow();
   }
 
   public centerCanvas(): void {
@@ -681,18 +922,20 @@ export class EditorEngine implements InputEngineHost {
       x: Math.round((vpSize.width - doc.width * this.viewport.scale) / 2),
       y: Math.round((vpSize.height - doc.height * this.viewport.scale) / 2),
     };
-    this.syncAndRender(false);
+    this.scene.applyViewport(this.viewport);
+    this.renderer.requestRender();
+    this.emitViewportChangeNow();
   }
 
   public zoomBy(factor: number): void {
-    if (!this.hostElement) return;
-    const rect = this.hostElement.getBoundingClientRect();
+    const rect = this.getHostRect();
+    if (!rect) return;
     this.zoomAtScreenPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
   }
 
   public zoomAtScreenPoint(clientX: number, clientY: number, factor: number): void {
-    if (!this.hostElement) return;
-    const rect = this.hostElement.getBoundingClientRect();
+    const rect = this.getHostRect();
+    if (!rect) return;
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
 
@@ -705,16 +948,28 @@ export class EditorEngine implements InputEngineHost {
       x: sx - docBeforeX * nextScale,
       y: sy - docBeforeY * nextScale,
     };
-    this.syncAndRender(false);
+    this.scene.syncViewportScaleChange(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.scheduleViewportEmit();
   }
 
   public panByScreenDelta(dx: number, dy: number): void {
+    if (this.destroyed) return;
     this.viewport = {
       ...this.viewport,
       x: this.viewport.x + dx,
       y: this.viewport.y + dy,
     };
-    this.syncAndRender(false);
+    // Pure GPU transform update — zero layer-tree rebuild, zero overlay redraw, zero main React re-render
+    this.scene.applyViewport(this.viewport);
+    this.renderer.requestRender();
+    this.scheduleViewportEmit();
   }
 
   // Tool & UI state
@@ -1124,6 +1379,7 @@ export class EditorEngine implements InputEngineHost {
   }
 
   public selectSingle(layerId: string | null): void {
+    const prevMaskEditId = this.maskEditLayerId;
     if (this.editingTextLayerId && this.editingTextLayerId !== layerId) {
       this.editingTextLayerId = null;
     }
@@ -1166,15 +1422,37 @@ export class EditorEngine implements InputEngineHost {
     } else if (this.tools.getActiveTool() === 'brush') {
       this.tools.setActiveTool('select');
     }
-    this.syncAndRender(false);
+    if (prevMaskEditId !== this.maskEditLayerId) {
+      this.syncAndRender(false);
+      return;
+    }
+    // Lightweight overlay-only update for ordinary selection clicks (skips full layer-tree sync)
+    this.scene.updateOverlayOnly(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitChange();
   }
 
   public toggleSelection(layerId: string): void {
     this.selection.toggleSelection(layerId);
-    this.syncAndRender(false);
+    this.scene.updateOverlayOnly(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitChange();
   }
 
   public clearSelection(): void {
+    const prevMaskEditId = this.maskEditLayerId;
     this.editingTextLayerId = null;
     this.selectedCurveNodeId = null;
     this.perspectiveBackup = null;
@@ -1184,7 +1462,19 @@ export class EditorEngine implements InputEngineHost {
       this.tools.setActiveTool('select');
     }
     this.selection.clear();
-    this.syncAndRender(false);
+    if (prevMaskEditId !== null) {
+      this.syncAndRender(false);
+      return;
+    }
+    this.scene.updateOverlayOnly(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitChange();
   }
 
   public selectByMarquee(rect: DocumentBounds, additive: boolean): void {
@@ -1205,7 +1495,15 @@ export class EditorEngine implements InputEngineHost {
       }
     }
     this.selection.setSelection(matchedIds);
-    this.syncAndRender(false);
+    this.scene.updateOverlayOnly(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
+    this.emitChange();
   }
 
   public setMarqueeRect(
@@ -1214,7 +1512,14 @@ export class EditorEngine implements InputEngineHost {
   ): void {
     this.marqueeRect = rect;
     this.drawMode = rect ? drawMode : null;
-    this.syncAndRender(false);
+    this.scene.updateOverlayOnly(
+      this.document,
+      this.viewport,
+      this.selection.getSelectedIds(),
+      this.marqueeRect,
+      this.buildOverlayState()
+    );
+    this.renderer.requestRender();
   }
 
   // Multi-point Curve Editing Helpers

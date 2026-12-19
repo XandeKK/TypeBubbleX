@@ -59,6 +59,23 @@ export class TransformManager {
     this.history = history;
   }
 
+  public getActiveDragInfo(): {
+    mode: 'move' | 'resize' | 'rotate' | 'subhandle';
+    layerIds: string[];
+  } | null {
+    if (this.subSession) {
+      return { mode: 'subhandle', layerIds: [this.subSession.layerId] };
+    }
+    if (this.session) {
+      const ids = this.session.snapshots.map((s) => s.layerId);
+      if (this.session.targetGroupId && !ids.includes(this.session.targetGroupId)) {
+        ids.push(this.session.targetGroupId);
+      }
+      return { mode: this.session.mode, layerIds: ids };
+    }
+    return null;
+  }
+
   private captureSnapshot(layer: EditorLayer): TransformSnapshotItem {
     return {
       x: layer.x,

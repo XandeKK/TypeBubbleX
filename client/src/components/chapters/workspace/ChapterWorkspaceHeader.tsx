@@ -73,7 +73,7 @@ export function ChapterWorkspaceHeader({
   return (
     <header className="shrink-0 border-b border-[#1E2532] bg-[#11151C]">
       {/* Row 1: Chapter context, live save status, and chapter-level actions */}
-      <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-2 px-3.5 py-1.5">
+      <div className="flex h-[44px] flex-nowrap items-center justify-between gap-2 overflow-hidden px-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -101,7 +101,7 @@ export function ChapterWorkspaceHeader({
             </h1>
           </div>
 
-          <div className="hidden xl:flex items-center gap-1.5 pl-2 text-[11px] text-[#7B8797]">
+          <div className="hidden xl:flex shrink-0 items-center gap-1.5 pl-2 text-[11px] text-[#7B8797]">
             <span className="font-mono-tabular">
               {pageCount} {pageCount === 1 ? 'page' : 'pages'}
             </span>
@@ -112,9 +112,12 @@ export function ChapterWorkspaceHeader({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {saveStatus ? (
-            <>
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+          <div
+            data-testid="workspace-save-status"
+            className="flex w-[142px] shrink-0 items-center justify-end overflow-hidden"
+          >
+            {saveStatus ? (
               <div
                 className={`inline-flex items-center gap-1.5 px-1.5 text-[11px] whitespace-nowrap ${
                   saveStatus.tone === 'saving'
@@ -135,11 +138,11 @@ export function ChapterWorkspaceHeader({
                 ) : saveStatus.tone === 'error' ? (
                   <AlertCircle className="h-3 w-3 shrink-0" />
                 ) : null}
-                <span>{saveStatus.label}</span>
+                <span className="truncate">{saveStatus.label}</span>
               </div>
-              <ToolbarDivider />
-            </>
-          ) : null}
+            ) : null}
+          </div>
+          <ToolbarDivider />
 
           <select
             value={chapter.status}

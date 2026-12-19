@@ -1,10 +1,11 @@
-import type { EditorDocumentData, TextLayer } from '../../../shared/types/editor.ts';
+import type { EditorDocumentData, EditorLayer, TextLayer } from '../../../shared/types/editor.ts';
 import type { FontCategoryEntity, FontEntity, FontListPayload } from '../../../shared/types/font.ts';
 import {
   BUILTIN_SYSTEM_FONT_FAMILIES,
-  detectMissingFontsInDocument,
   groupFontsIntoFamilies,
-  resolveFontForTextLayer,
+  normalizeWeightValue,
+  selectBestVariantInFamily,
+  getVariantDisplayLabel,
   type FontFamilyGroup,
   type MissingFontReportItem,
   type ResolvedTextFont,
@@ -55,10 +56,20 @@ interface QueuedFontLoadTask {
 const MAX_CONCURRENT_FONT_LOADS = 6;
 const MAX_PREVIEW_FACES = 80;
 const ACTIVE_EMIT_COALESCE_MS = 20;
+const MAX_RESOLVED_FONT_CACHE = 512;
 
 const SYSTEM_FAMILY_SET = new Set<string>(
   BUILTIN_SYSTEM_FONT_FAMILIES.map((f) => f.toLowerCase())
 );
+const KNOWN_GENERIC_OR_BUILTIN_FAMILIES = new Set<string>([
+  ...BUILTIN_SYSTEM_FONT_FAMILIES.map((f) => f.toLowerCase()),
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+]);
 
 /**
  * Coordinates custom font metadata and lazy, bounded browser FontFace registration.
@@ -71,15 +82,34 @@ const SYSTEM_FAMILY_SET = new Set<string>(
  *    evicted cleanly via `document.fonts.delete(face)` when browsing large libraries.
  * 5. Preview loads notify only per-face subscribers (`subscribeFace`) — they NEVER bump
  *    the global library version or trigger PixiJS / workspace re-renders.
+ * 6. Family/variant resolution uses O(1) indexed maps + bounded memoization so resolving
+ *    text layers never linearly scans thousands of fonts during editing or rendering.
  */
 class FontRegistry {
   private fonts: FontEntity[] = [];
   private families: FontFamilyGroup[] = [];
   private categories: FontCategoryEntity[] = [];
   private libraryLoaded = false;
+  private libraryRevision = 0;
 
   private fontById = new Map<string, FontEntity>();
   private fontByCssName = new Map<string, FontEntity>();
+  private groupByVariantId = new Map<string, FontFamilyGroup>();
+  private groupByCssName = new Map<string, FontFamilyGroup>();
+  private groupByFamilyKey = new Map<string, FontFamilyGroup>();
+  private groupByAliasLower = new Map<string, FontFamilyGroup>();
+  private resolvedFontCache = new Map<string, ResolvedTextFont>();
+  private missingFontsCache = new WeakMap<
+    EditorLayer[],
+    { revision: number; items: MissingFontReportItem[] }
+  >();
+  private cachedSelectableFamilies: Array<{
+    family: string;
+    label: string;
+    isCustom: boolean;
+    group?: FontFamilyGroup;
+    font?: FontEntity;
+  }> | null = null;
   private resolveFontUrlFn: (fontId: string) => string | null = resolveFontFileUrl;
 
   // Browser FontFace tracking
@@ -272,15 +302,171 @@ class FontRegistry {
     this.evictPreviewLruIfNeeded();
   }
 
+  private findFamilyGroupFast(
+    fontRef: string,
+    explicitVariantId?: string
+  ): FontFamilyGroup | null {
+    if (explicitVariantId) {
+      const byVariant = this.groupByVariantId.get(explicitVariantId);
+      if (byVariant) return byVariant;
+    }
+
+    const trimmed = fontRef.trim();
+    if (!trimmed) return null;
+
+    const byCss = this.groupByCssName.get(trimmed);
+    if (byCss) return byCss;
+
+    const lower = trimmed.toLowerCase();
+    const byFamilyKey = this.groupByFamilyKey.get(lower);
+    if (byFamilyKey) return byFamilyKey;
+
+    return this.groupByAliasLower.get(lower) ?? null;
+  }
+
   public resolveTextLayerFont(
     layer: Pick<TextLayer, 'fontFamily' | 'fontWeight' | 'italic' | 'fontVariantId' | 'fontDisplayName'>
   ): ResolvedTextFont {
-    return resolveFontForTextLayer(layer, this.fonts, this.families);
+    const cacheKey = `${layer.fontFamily || ''}|${layer.fontWeight || '400'}|${layer.italic ? 1 : 0}|${layer.fontVariantId || ''}|${layer.fontDisplayName || ''}`;
+    const cached = this.resolvedFontCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const targetWeight = normalizeWeightValue(layer.fontWeight || '400');
+    const targetItalic = Boolean(layer.italic);
+    const wantsBold = targetWeight >= 600;
+
+    let result: ResolvedTextFont;
+    const group = this.findFamilyGroupFast(layer.fontFamily || '', layer.fontVariantId);
+    if (group) {
+      const selection = selectBestVariantInFamily(group, {
+        targetWeight,
+        targetItalic,
+        explicitVariantId: layer.fontVariantId,
+      });
+
+      const variant = selection.variant;
+      const variantLabel = getVariantDisplayLabel(variant);
+      const cssWeight = selection.isSyntheticBold ? String(targetWeight) : '400';
+      const cssStyle: 'normal' | 'italic' = selection.isSyntheticItalic ? 'italic' : 'normal';
+
+      const statusParts: string[] = [variantLabel];
+      if (selection.isSyntheticBold && selection.isSyntheticItalic) {
+        statusParts.push('Synthetic Bold & Italic');
+      } else if (selection.isSyntheticBold) {
+        statusParts.push('Synthetic Bold');
+      } else if (selection.isSyntheticItalic) {
+        statusParts.push('Synthetic Italic');
+      } else if (wantsBold || targetItalic) {
+        statusParts.push('Real Variant');
+      }
+
+      result = {
+        status: 'installed',
+        cssFamily: variant.family_name,
+        cssWeight,
+        cssStyle,
+        familyGroup: group,
+        matchedVariant: variant,
+        familyLabel: group.displayLabel,
+        variantStatusLabel: statusParts.join(' · '),
+        isBoldRequested: wantsBold,
+        isItalicRequested: targetItalic,
+        isRealBold: selection.isRealBold,
+        isSyntheticBold: selection.isSyntheticBold,
+        isRealItalic: selection.isRealItalic,
+        isSyntheticItalic: selection.isSyntheticItalic,
+        isFallback: false,
+        missingLabel: null,
+      };
+    } else {
+      const normalizedRef = (layer.fontFamily || '').trim();
+      if (!normalizedRef || KNOWN_GENERIC_OR_BUILTIN_FAMILIES.has(normalizedRef.toLowerCase())) {
+        const systemName = normalizedRef || 'DM Sans';
+        result = {
+          status: 'system',
+          cssFamily: systemName,
+          cssWeight: String(targetWeight),
+          cssStyle: targetItalic ? 'italic' : 'normal',
+          familyGroup: null,
+          matchedVariant: null,
+          familyLabel: systemName,
+          variantStatusLabel: 'System Font',
+          isBoldRequested: wantsBold,
+          isItalicRequested: targetItalic,
+          isRealBold: wantsBold,
+          isSyntheticBold: false,
+          isRealItalic: targetItalic,
+          isSyntheticItalic: false,
+          isFallback: false,
+          missingLabel: null,
+        };
+      } else {
+        const missingLabel = layer.fontDisplayName?.trim() || normalizedRef;
+        result = {
+          status: 'missing',
+          cssFamily: 'DM Sans',
+          cssWeight: String(targetWeight),
+          cssStyle: targetItalic ? 'italic' : 'normal',
+          familyGroup: null,
+          matchedVariant: null,
+          familyLabel: missingLabel,
+          variantStatusLabel: 'Missing Font · Fallback (DM Sans)',
+          isBoldRequested: wantsBold,
+          isItalicRequested: targetItalic,
+          isRealBold: false,
+          isSyntheticBold: wantsBold,
+          isRealItalic: false,
+          isSyntheticItalic: targetItalic,
+          isFallback: true,
+          missingLabel,
+        };
+      }
+    }
+
+    if (this.resolvedFontCache.size >= MAX_RESOLVED_FONT_CACHE) {
+      this.resolvedFontCache.clear();
+    }
+    this.resolvedFontCache.set(cacheKey, result);
+    return result;
   }
 
   public detectMissingFonts(document: EditorDocumentData | null | undefined): MissingFontReportItem[] {
-    if (!this.libraryLoaded) return [];
-    return detectMissingFontsInDocument(document, this.fonts, this.families);
+    if (!this.libraryLoaded || !document || !Array.isArray(document.layers)) return [];
+    const cached = this.missingFontsCache.get(document.layers);
+    if (cached && cached.revision === this.libraryRevision) {
+      return cached.items;
+    }
+
+    const byFamily = new Map<string, MissingFontReportItem>();
+    for (const layer of document.layers) {
+      if (layer.type !== 'text') continue;
+      const resolved = this.resolveTextLayerFont(layer);
+      if (resolved.status !== 'missing') continue;
+
+      const key = layer.fontFamily.trim();
+      const existing = byFamily.get(key);
+      const candidateLabel = layer.fontDisplayName?.trim() || key;
+      if (existing) {
+        existing.layerIds.push(layer.id);
+        existing.layerCount += 1;
+        if (existing.storedLabel === key && candidateLabel !== key) {
+          existing.storedLabel = candidateLabel;
+        }
+      } else {
+        byFamily.set(key, {
+          fontFamily: key,
+          storedLabel: candidateLabel,
+          layerIds: [layer.id],
+          layerCount: 1,
+        });
+      }
+    }
+
+    const items = Array.from(byFamily.values());
+    this.missingFontsCache.set(document.layers, { revision: this.libraryRevision, items });
+    return items;
   }
 
   public getDocumentCssFamilies(document: EditorDocumentData | null | undefined): Set<string> {
@@ -303,6 +489,9 @@ class FontRegistry {
     group?: FontFamilyGroup;
     font?: FontEntity;
   }> {
+    if (this.cachedSelectableFamilies) {
+      return this.cachedSelectableFamilies;
+    }
     const custom = this.families.map((group) => ({
       family: group.familyName,
       label: group.displayLabel,
@@ -315,7 +504,46 @@ class FontRegistry {
       label: family,
       isCustom: false,
     }));
-    return [...custom, ...system];
+    this.cachedSelectableFamilies = [...custom, ...system];
+    return this.cachedSelectableFamilies;
+  }
+
+  private rebuildLookupIndexes(): void {
+    this.groupByVariantId.clear();
+    this.groupByCssName.clear();
+    this.groupByFamilyKey.clear();
+    this.groupByAliasLower.clear();
+    this.resolvedFontCache.clear();
+    this.cachedSelectableFamilies = null;
+    this.libraryRevision += 1;
+
+    for (const group of this.families) {
+      if (!this.groupByFamilyKey.has(group.familyKey)) {
+        this.groupByFamilyKey.set(group.familyKey, group);
+      }
+      for (const alias of group.aliases) {
+        const key = alias.toLowerCase();
+        if (key && !this.groupByAliasLower.has(key)) {
+          this.groupByAliasLower.set(key, group);
+        }
+      }
+      for (const variant of group.variants) {
+        this.groupByVariantId.set(variant.id, group);
+        this.groupByCssName.set(variant.family_name, group);
+        const dispKey = variant.display_name?.toLowerCase();
+        if (dispKey && !this.groupByAliasLower.has(dispKey)) {
+          this.groupByAliasLower.set(dispKey, group);
+        }
+        const fullKey = variant.full_name?.toLowerCase();
+        if (fullKey && !this.groupByAliasLower.has(fullKey)) {
+          this.groupByAliasLower.set(fullKey, group);
+        }
+        const psKey = variant.postscript_name?.toLowerCase();
+        if (psKey && !this.groupByAliasLower.has(psKey)) {
+          this.groupByAliasLower.set(psKey, group);
+        }
+      }
+    }
   }
 
   /**
@@ -332,6 +560,7 @@ class FontRegistry {
     this.families = groupFontsIntoFamilies(payload.fonts);
     this.categories = payload.categories;
     this.libraryLoaded = true;
+    this.rebuildLookupIndexes();
 
     this.fontById.clear();
     this.fontByCssName.clear();
@@ -516,6 +745,13 @@ class FontRegistry {
     this.libraryLoaded = false;
     this.fontById.clear();
     this.fontByCssName.clear();
+    this.groupByVariantId.clear();
+    this.groupByCssName.clear();
+    this.groupByFamilyKey.clear();
+    this.groupByAliasLower.clear();
+    this.resolvedFontCache.clear();
+    this.cachedSelectableFamilies = null;
+    this.libraryRevision += 1;
     this.loadedFaces.clear();
     this.loadedFaceKeys.clear();
     this.previewLruOrder.clear();

@@ -180,6 +180,7 @@ export class SceneManager {
   private gridSig = '';
   private guidesSig = '';
   private lastWasExport = false;
+  private hasScaleDependentFilters = false;
 
   private perfMetrics: ScenePerformanceMetrics = {
     layoutRebuilds: 0,
@@ -350,8 +351,8 @@ export class SceneManager {
   }
 
   /**
-   * Lightweight overlay-only refresh (e.g. brush cursor ring movement) that avoids
-   * rebuilding the layer tree or re-evaluating text/mask/effect nodes.
+   * Lightweight overlay-only refresh (e.g. brush cursor ring, marquee drag, or selection change)
+   * that avoids rebuilding the layer tree or re-evaluating text/mask/effect nodes.
    */
   public updateOverlayOnly(
     doc: EditorDocument,
@@ -362,6 +363,149 @@ export class SceneManager {
   ): void {
     if (overlayState.originalImagePreview) return;
     this.drawSelectionOverlay(doc, selectedIds, marqueeRect, viewport.scale, overlayState);
+  }
+
+  /**
+   * Lightweight zoom fast path: updates worldContainer scale/position, crisp 1px screen-space
+   * borders/grid/guides/selection overlays, and scale-dependent blur filters (if any) WITHOUT
+   * tearing down or walking the layer tree.
+   */
+  public syncViewportScaleChange(
+    doc: EditorDocument,
+    viewport: ViewportTransform,
+    selectedIds: string[],
+    marqueeRect: DocumentBounds | null,
+    overlayState?: SceneOverlayState
+  ): void {
+    const data = doc.getData();
+    this.applyViewport(viewport);
+    const renderScale = Math.max(0.05, viewport.scale);
+
+    this.drawDocumentBackdrop(
+      data.width,
+      data.height,
+      data.viewport.backgroundColor,
+      viewport.scale,
+      false
+    );
+
+    if (overlayState?.originalImagePreview) {
+      return;
+    }
+
+    if (this.hasScaleDependentFilters) {
+      for (const layer of data.layers) {
+        if (layer.type === 'effect' && layer.visible && layer.opacity > 0) {
+          if (layer.effectType === 'blur' || layer.effectType === 'motion_blur') {
+            this.buildEffectFilter(layer, renderScale);
+          }
+        } else if (
+          (layer.type === 'text' || layer.type === 'image' || layer.type === 'group') &&
+          layer.motionBlur?.enabled
+        ) {
+          const rec = this.nodeCache.get(layer.id);
+          if (rec?.motionBlurFilter) {
+            this.applyRecordMotionBlur(rec, layer.motionBlur, renderScale);
+          }
+        }
+      }
+    }
+
+    this.drawGrid(doc, viewport.scale, false);
+    this.drawGuides(doc, viewport, false);
+    this.drawSelectionOverlay(
+      doc,
+      selectedIds,
+      marqueeRect,
+      viewport.scale,
+      overlayState ?? {
+        activeTool: 'select',
+        cursorDocPoint: null,
+        brushSize: 32,
+        brushOpacity: 0,
+        maskEditLayerId: null,
+        activeMaskStroke: null,
+      }
+    );
+  }
+
+  /**
+   * Incremental drag fast path: updates only the actively transformed layer(s) and selection
+   * overlay during interactive move/rotate/resize/sub-handle drags without rebuilding layersContainer.
+   */
+  public syncTransformDrag(
+    doc: EditorDocument,
+    viewport: ViewportTransform,
+    selectedIds: string[],
+    dragInfo: { mode: 'move' | 'resize' | 'rotate' | 'subhandle'; layerIds: string[] },
+    overlayState?: SceneOverlayState
+  ): void {
+    const renderScale = Math.max(0.05, viewport.scale);
+    const activeTool: EditorToolId = overlayState?.activeTool ?? 'select';
+    const maskEditLayerId = overlayState?.maskEditLayerId ?? null;
+    const activeMaskStroke = overlayState?.activeMaskStroke ?? null;
+
+    if (dragInfo.mode === 'move' || dragInfo.mode === 'rotate') {
+      for (const id of dragInfo.layerIds) {
+        const layer = doc.getLayer(id);
+        const rec = this.nodeCache.get(id);
+        if (!layer || !rec) continue;
+        if (layer.type === 'group') {
+          const gw = Math.max(1, layer.width * Math.abs(layer.scaleX));
+          const gh = Math.max(1, layer.height * Math.abs(layer.scaleY));
+          const gcx = layer.x + gw / 2;
+          const gcy = layer.y + gh / 2;
+          if (rec.maskSprite && layer.mask?.enabled) {
+            rec.maskSprite.position.set(gcx, gcy);
+          }
+          if (rec.maskPreviewSprite && rec.maskPreviewSprite.visible) {
+            rec.maskPreviewSprite.position.set(gcx, gcy);
+          }
+          continue;
+        }
+        if (layer.type === 'effect' || layer.type === 'mask') continue;
+        const w = layer.width * Math.abs(layer.scaleX);
+        const h = layer.height * Math.abs(layer.scaleY);
+        const cx = layer.x + w / 2;
+        const cy = layer.y + h / 2;
+        rec.container.position.set(cx, cy);
+        rec.container.rotation = (layer.rotation * Math.PI) / 180;
+        if (rec.maskPreviewSprite && rec.maskPreviewSprite.visible) {
+          rec.maskPreviewSprite.position.set(cx, cy);
+          rec.maskPreviewSprite.rotation = (layer.rotation * Math.PI) / 180;
+        }
+      }
+    } else {
+      for (const id of dragInfo.layerIds) {
+        const layer = doc.getLayer(id);
+        const rec = this.nodeCache.get(id);
+        if (!layer || !rec || layer.type === 'effect' || layer.type === 'mask') continue;
+        this.updateRecordProperties(
+          rec,
+          layer,
+          activeTool,
+          maskEditLayerId,
+          activeMaskStroke,
+          renderScale,
+          false
+        );
+      }
+    }
+
+    this.drawSelectionOverlay(
+      doc,
+      selectedIds,
+      null,
+      viewport.scale,
+      overlayState ?? {
+        activeTool: 'select',
+        cursorDocPoint: null,
+        brushSize: 32,
+        brushOpacity: 0,
+        maskEditLayerId: null,
+        activeMaskStroke: null,
+      }
+    );
   }
 
   private drawDocumentBackdrop(
@@ -503,6 +647,7 @@ export class SceneManager {
     this.layersContainer.removeChildren();
     this.layersContainer.filters = [];
     this.maskPreviewContainer.removeChildren();
+    this.hasScaleDependentFilters = false;
 
     for (const rec of this.nodeCache.values()) {
       rec.contentContainer.mask = null;
@@ -625,6 +770,7 @@ export class SceneManager {
       (mb.distance > 0.05 || mb.horizontalBlur > 0.05 || mb.verticalBlur > 0.05);
 
     if (hasMotion) {
+      this.hasScaleDependentFilters = true;
       if (!record.motionBlurFilter) {
         record.motionBlurFilter = new MotionBlurFilter(mb, renderScale);
       } else {
@@ -1170,14 +1316,27 @@ export class SceneManager {
       ...centerOutlines.map(syncOutlineSprite),
     ];
 
-    textContainer.removeChildren();
+    let orderMatches = textContainer.children.length === orderedSprites.length;
+    if (orderMatches) {
+      for (let i = 0; i < orderedSprites.length; i++) {
+        if (textContainer.children[i] !== orderedSprites[i]) {
+          orderMatches = false;
+          break;
+        }
+      }
+    }
+    if (!orderMatches) {
+      textContainer.removeChildren();
+      for (const sp of orderedSprites) {
+        textContainer.addChild(sp);
+      }
+    }
     for (const sp of orderedSprites) {
       sp.position.set(0, 0);
       sp.width = spriteW;
       sp.height = spriteH;
       sp.scale.x = Math.abs(sp.scale.x) * (layer.scaleX < 0 ? -1 : 1);
       sp.scale.y = Math.abs(sp.scale.y) * (layer.scaleY < 0 ? -1 : 1);
-      textContainer.addChild(sp);
     }
 
     this.applyRecordMotionBlur(record, layer.motionBlur, renderScale);
@@ -1188,6 +1347,7 @@ export class SceneManager {
     const existing = this.effectFilterCache.get(layer.id);
 
     if (layer.effectType === 'blur') {
+      this.hasScaleDependentFilters = true;
       const strength = Math.max(0, layer.intensity) * alphaWeight * renderScale;
       if (existing && existing.type === 'blur') {
         const bf = existing.filter as BlurFilter;
@@ -1201,6 +1361,7 @@ export class SceneManager {
     }
 
     if (layer.effectType === 'motion_blur') {
+      this.hasScaleDependentFilters = true;
       const config = {
         enabled: true,
         intensity: Math.max(0, Math.min(100, layer.intensity * alphaWeight)),

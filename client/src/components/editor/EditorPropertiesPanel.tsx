@@ -12,7 +12,7 @@ import {
   Underline,
   Unlock,
 } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { memo, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   OCR_ORIENTATION_MODE_LABELS,
   TEXT_REGION_CLASS_LABELS,
@@ -129,7 +129,7 @@ const EFFECT_TYPES: EffectType[] = [
   'invert',
 ];
 
-export function EditorPropertiesPanel({
+export const EditorPropertiesPanel = memo(function EditorPropertiesPanel({
   engine,
   document,
   selectedIds,
@@ -791,7 +791,7 @@ export function EditorPropertiesPanel({
       )}
     </div>
   );
-}
+});
 
 function OpacityBlendSection({
   layer,

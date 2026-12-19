@@ -13,6 +13,7 @@ import {
   Trash2,
   Type,
 } from 'lucide-react';
+import { memo } from 'react';
 import type { EditorToolId } from '../../../../shared/types/editor.ts';
 
 interface EditorToolsPanelProps {
@@ -45,7 +46,7 @@ const TOOL_BUTTONS: Array<{
   { id: 'zoom', label: 'Zoom Tool', shortcut: 'Z', icon: Search },
 ];
 
-export function EditorToolsPanel({
+export const EditorToolsPanel = memo(function EditorToolsPanel({
   activeTool,
   effectiveTool,
   hasSelection,
@@ -155,4 +156,4 @@ export function EditorToolsPanel({
       </div>
     </div>
   );
-}
+});

@@ -13,7 +13,11 @@ import {
 import { resolveTextBoxPadding } from '../../../../shared/utils/textBoxPadding.ts';
 import type { PageDetail } from '../../../../shared/types/project.ts';
 import { createEmptyDocument, type DocumentPoint } from '../../editor/EditorDocument.ts';
-import { EditorEngine, type EditorEngineSnapshot } from '../../editor/EditorEngine.ts';
+import {
+  EditorEngine,
+  type EditorEngineSnapshot,
+  type ViewportSnapshot,
+} from '../../editor/EditorEngine.ts';
 import { fontRegistry } from '../../editor/FontRegistry.ts';
 import { useAutoDismissNotice } from '../../hooks/useAutoDismissNotice.ts';
 import { dataService } from '../../services/httpDataService.ts';
@@ -174,7 +178,7 @@ export function PixiImageEditor({
           let versionToMark = initialVersion;
 
           // When executing a queued autosave for the still-active page, capture the latest
-          // document state so queued saves never overwrite newer edits with stale snapshots.
+          // document state only if newer edits arrived while queued (avoids redundant double-clone).
           if (
             options?.useLatestIfActive &&
             activeEngine &&
@@ -184,8 +188,11 @@ export function PixiImageEditor({
             if (!activeEngine.getSnapshot().dirty) {
               return;
             }
-            payloadDoc = activeEngine.document.cloneData();
-            versionToMark = activeEngine.getMutationVersion();
+            const latestVersion = activeEngine.getMutationVersion();
+            if (latestVersion !== initialVersion) {
+              payloadDoc = activeEngine.document.cloneData();
+              versionToMark = latestVersion;
+            }
             activeEngine.cancelPendingAutoSave();
           }
 
@@ -301,14 +308,23 @@ export function PixiImageEditor({
 
     const instance = new EditorEngine({
       resolveAssetUrl: (assetId) => dataService.getAssetUrl(assetId),
-      onAutoSave: (doc) =>
+      onAutoSave: () =>
         persistRef.current(
-          doc,
+          instance.document.cloneData(),
           loadedPageIdRef.current ?? undefined,
           instance,
           instance.getMutationVersion(),
           { useLatestIfActive: true }
         ),
+      onRequestManualSave: () => {
+        if (!loadedPageIdRef.current) return;
+        void persistRef.current(
+          instance.document.cloneData(),
+          loadedPageIdRef.current,
+          instance,
+          instance.getMutationVersion()
+        );
+      },
       onImportImageFiles: (files, dropPoint) => importFilesRef.current(files, dropPoint),
     });
 
@@ -320,8 +336,27 @@ export function PixiImageEditor({
       }
     });
 
+    const handlePageHide = () => {
+      const dirtyPageId = loadedPageIdRef.current;
+      if (!dirtyPageId || !instance.getSnapshot().dirty || instance.isDestroyed()) return;
+      instance.cancelPendingAutoSave();
+      try {
+        const url = `/api/projects/${encodeURIComponent(projectId)}/chapters/${encodeURIComponent(chapterId)}/pages/${encodeURIComponent(dirtyPageId)}/editor`;
+        void fetch(url, {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ document: instance.document.getData() }),
+        });
+      } catch {
+        // Ignore network errors during unload
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('pagehide', handlePageHide);
       const dirtyPageId = loadedPageIdRef.current;
       if (dirtyPageId && instance.getSnapshot().dirty) {
         const snapshotDoc = instance.document.cloneData();
@@ -587,6 +622,101 @@ export function PixiImageEditor({
     }
   };
 
+  const handleSwitchBaseVersionRef = useRef(handleSwitchBaseVersion);
+  handleSwitchBaseVersionRef.current = handleSwitchBaseVersion;
+  const handleExportEditedPageRef = useRef(handleExportEditedPage);
+  handleExportEditedPageRef.current = handleExportEditedPage;
+  const onPageStatusChangeRef = useRef(onPageStatusChange);
+  onPageStatusChangeRef.current = onPageStatusChange;
+  const onDeletePageRef = useRef(onDeletePage);
+  onDeletePageRef.current = onDeletePage;
+
+  // Stable callbacks so React.memo panels and toolbar skip re-renders during autosave status changes
+  const handleToolbarSelectPage = useCallback(
+    (nextPageId: string) => void handleSelectPageSafe(nextPageId),
+    [handleSelectPageSafe]
+  );
+  const handleImportLayerImageClick = useCallback(() => {
+    imageLayerInputRef.current?.click();
+  }, []);
+  const handleToolbarPageStatusChange = useCallback((status: PageStatus) => {
+    const page = selectedPageRef.current;
+    if (page) void onPageStatusChangeRef.current(page.id, status);
+  }, []);
+  const handleToolbarDeletePage = useCallback(() => {
+    const page = selectedPageRef.current;
+    if (page) onDeletePageRef.current?.(page);
+  }, []);
+  const handleUndo = useCallback(() => engineRef.current?.undo(), []);
+  const handleRedo = useCallback(() => engineRef.current?.redo(), []);
+  const handleZoomIn = useCallback(() => engineRef.current?.zoomBy(1.25), []);
+  const handleZoomOut = useCallback(() => engineRef.current?.zoomBy(1 / 1.25), []);
+  const handleFitToScreen = useCallback(() => engineRef.current?.fitToScreen(), []);
+  const handleActualSize = useCallback(() => engineRef.current?.zoomActualSize(), []);
+  const handleCenterCanvas = useCallback(() => engineRef.current?.centerCanvas(), []);
+  const handleToggleGrid = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng) eng.updateGrid({ enabled: !eng.document.getData().grid.enabled });
+  }, []);
+  const handleToggleRulers = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng) eng.updateViewportSettings({ showRulers: !eng.document.getData().viewport.showRulers });
+  }, []);
+  const handleToggleGuides = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng) eng.updateViewportSettings({ showGuides: !eng.document.getData().viewport.showGuides });
+  }, []);
+  const handleToggleTools = useCallback(() => setToolsOpen((v) => !v), []);
+  const handleToggleRightPanel = useCallback(() => setRightPanelOpen((v) => !v), []);
+  const handleToggleFullscreen = useCallback(() => setFullscreen((v) => !v), []);
+  const handleSaveDocumentClick = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng) {
+      void persistRef.current(
+        eng.document.cloneData(),
+        loadedPageIdRef.current ?? undefined,
+        eng,
+        eng.getMutationVersion()
+      );
+    }
+  }, []);
+  const handleExportEditedPageClick = useCallback(() => {
+    void handleExportEditedPageRef.current();
+  }, []);
+  const handleSwitchBaseVersionStable = useCallback((version: PageBackgroundVersion) => {
+    void handleSwitchBaseVersionRef.current(version);
+  }, []);
+  const handleToggleOriginalPreview = useCallback(() => {
+    void engineRef.current?.toggleOriginalImagePreview();
+  }, []);
+  const handleSelectTool = useCallback((tool: EditorEngineSnapshot['activeTool']) => {
+    engineRef.current?.setActiveTool(tool);
+  }, []);
+  const handleAddText = useCallback(() => engineRef.current?.addTextLayer(), []);
+  const handleAddEffect = useCallback(() => engineRef.current?.addEffectLayer('brightness'), []);
+  const handleAddMask = useCallback(() => engineRef.current?.addMaskLayer(), []);
+  const handleAddGroup = useCallback(() => engineRef.current?.createGroupFromSelection(), []);
+  const handleDuplicateSelection = useCallback(() => engineRef.current?.duplicateSelection(), []);
+  const handleDeleteSelection = useCallback(() => engineRef.current?.deleteSelection(), []);
+  const handleAddGuide = useCallback((orientation: 'horizontal' | 'vertical', position: number) => {
+    engineRef.current?.addGuideAt(orientation, position);
+  }, []);
+  const handleTogglePropertiesCollapse = useCallback(() => setPropertiesCollapsed((v) => !v), []);
+  const handleToggleLayersCollapse = useCallback(() => setLayersCollapsed((v) => !v), []);
+  const handleOpenFontManager = useCallback(() => setFontModalOpen(true), []);
+
+  const missingFonts = useMemo(
+    () => fontRegistry.detectMissingFonts(snapshot.document),
+    [snapshot.document, fontSnapshot.version]
+  );
+  const missingFontsSignature = `${selectedPage?.id ?? ''}:${missingFonts.map((m) => m.fontFamily).join('|')}`;
+  const showMissingFontsBanner =
+    missingFonts.length > 0 && missingBannerDismissedKey !== missingFontsSignature;
+  const missingFontReplacementOptions = useMemo(
+    () => (showMissingFontsBanner ? fontRegistry.getAllSelectableFamilies() : []),
+    [showMissingFontsBanner, fontSnapshot.version]
+  );
+
   useEffect(() => {
     const notify = onSaveStatusChangeRef.current;
     if (!notify) return;
@@ -626,57 +756,49 @@ export function PixiImageEditor({
       />
 
       <EditorToolbar
+        engine={engine}
         pages={pages}
         selectedPage={selectedPage}
-        onSelectPage={(nextPageId) => void handleSelectPageSafe(nextPageId)}
+        onSelectPage={handleToolbarSelectPage}
         onImportChapterPages={onImportChapterPages}
-        onImportLayerImage={() => imageLayerInputRef.current?.click()}
-        onPageStatusChange={(status) => {
-          if (selectedPage) void onPageStatusChange(selectedPage.id, status);
-        }}
-        onDeletePage={selectedPage && onDeletePage ? () => onDeletePage(selectedPage) : undefined}
+        onImportLayerImage={handleImportLayerImageClick}
+        onPageStatusChange={handleToolbarPageStatusChange}
+        onDeletePage={selectedPage && onDeletePage ? handleToolbarDeletePage : undefined}
         canUndo={snapshot.canUndo}
         canRedo={snapshot.canRedo}
         undoLabel={snapshot.undoLabel}
         redoLabel={snapshot.redoLabel}
-        onUndo={() => engine?.undo()}
-        onRedo={() => engine?.redo()}
-        zoomPercent={snapshot.zoomPercent}
-        onZoomIn={() => engine?.zoomBy(1.25)}
-        onZoomOut={() => engine?.zoomBy(1 / 1.25)}
-        onFitToScreen={() => engine?.fitToScreen()}
-        onActualSize={() => engine?.zoomActualSize()}
-        onCenterCanvas={() => engine?.centerCanvas()}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onFitToScreen={handleFitToScreen}
+        onActualSize={handleActualSize}
+        onCenterCanvas={handleCenterCanvas}
         gridEnabled={snapshot.document.grid.enabled}
-        onToggleGrid={() => engine?.updateGrid({ enabled: !snapshot.document.grid.enabled })}
+        onToggleGrid={handleToggleGrid}
         rulersEnabled={rulersVisible}
-        onToggleRulers={() =>
-          engine?.updateViewportSettings({ showRulers: !snapshot.document.viewport.showRulers })
-        }
+        onToggleRulers={handleToggleRulers}
         guidesEnabled={snapshot.document.viewport.showGuides}
-        onToggleGuides={() =>
-          engine?.updateViewportSettings({ showGuides: !snapshot.document.viewport.showGuides })
-        }
+        onToggleGuides={handleToggleGuides}
         toolsOpen={toolsOpen}
-        onToggleTools={() => setToolsOpen((v) => !v)}
+        onToggleTools={handleToggleTools}
         rightPanelOpen={rightPanelOpen}
-        onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+        onToggleRightPanel={handleToggleRightPanel}
         fullscreen={fullscreen}
-        onToggleFullscreen={() => setFullscreen((v) => !v)}
+        onToggleFullscreen={handleToggleFullscreen}
         dirty={snapshot.dirty}
         savingDoc={savingDoc}
         exportingEdited={exportingEdited}
-        onSaveDocument={() => {
-          if (engine) void persistDocument(engine.document.cloneData(), undefined, engine);
-        }}
-        onExportEditedPage={() => void handleExportEditedPage()}
+        onSaveDocument={handleSaveDocumentClick}
+        onExportEditedPage={handleExportEditedPageClick}
         hasCleanBaseOption={Boolean(approvedCleanAssetId)}
         activeBaseVersion={activeBaseVersion}
         switchingBaseVersion={switchingBaseVersion}
-        onSwitchBaseVersion={(version) => void handleSwitchBaseVersion(version)}
+        onSwitchBaseVersion={handleSwitchBaseVersionStable}
         hasOriginalPreview={hasOriginalPreview}
         originalImagePreview={snapshot.originalImagePreview}
-        onToggleOriginalPreview={() => engine?.toggleOriginalImagePreview()}
+        onToggleOriginalPreview={handleToggleOriginalPreview}
       />
 
       <NoticeBanner
@@ -716,113 +838,104 @@ export function PixiImageEditor({
       ) : null}
 
       {/* Consolidated Missing Font Notification (never repeats per layer; preserves original references) */}
-      {(() => {
-        const missingFonts = fontRegistry.detectMissingFonts(snapshot.document);
-        const signature = `${selectedPage?.id ?? ''}:${missingFonts.map((m) => m.fontFamily).join('|')}`;
-        if (missingFonts.length === 0 || missingBannerDismissedKey === signature) {
-          return null;
-        }
-        const replacementOptions = fontRegistry.getAllSelectableFamilies();
+      {showMissingFontsBanner ? (
+        <div
+          data-testid="missing-fonts-banner"
+          className="border-b border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FDE68A]"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
+              <div className="min-w-0 space-y-1">
+                <div className="font-medium text-[#FEF3C7]">
+                  {missingFonts.length === 1
+                    ? `Missing font: "${missingFonts[0].storedLabel}"`
+                    : `${missingFonts.length} missing fonts detected in this page`}
+                </div>
+                <p className="text-[11px] text-[#FDE68A]/90">
+                  The original font file cannot currently be loaded. Affected text layers are
+                  temporarily rendering with <span className="font-medium">DM Sans</span> as a
+                  fallback while preserving their original font references.
+                </p>
 
-        return (
-          <div
-            data-testid="missing-fonts-banner"
-            className="border-b border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FDE68A]"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
-                <div className="min-w-0 space-y-1">
-                  <div className="font-medium text-[#FEF3C7]">
-                    {missingFonts.length === 1
-                      ? `Missing font: "${missingFonts[0].storedLabel}"`
-                      : `${missingFonts.length} missing fonts detected in this page`}
-                  </div>
-                  <p className="text-[11px] text-[#FDE68A]/90">
-                    The original font file cannot currently be loaded. Affected text layers are
-                    temporarily rendering with <span className="font-medium">DM Sans</span> as a
-                    fallback while preserving their original font references.
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
-                    {missingFonts.map((item) => (
-                      <div
-                        key={item.fontFamily}
-                        className="inline-flex flex-wrap items-center gap-1.5 text-[11px]"
-                      >
-                        <span className="font-medium text-[#FEF3C7]">{item.storedLabel}</span>
-                        <span className="font-mono-tabular text-[#FDE68A]/80">
-                          ({item.layerCount} {item.layerCount === 1 ? 'layer' : 'layers'})
-                        </span>
-                        {replacingMissingFont === item.fontFamily ? (
-                          <select
-                            aria-label={`Choose replacement font for ${item.storedLabel}`}
-                            defaultValue=""
-                            onChange={(e) => {
-                              const nextFamily = e.target.value;
-                              if (!nextFamily || !engine) return;
-                              const pickedOpt = replacementOptions.find(
-                                (o) => o.family === nextFamily
-                              );
-                              engine.updateLayerProperties(
-                                item.layerIds,
-                                {
-                                  fontFamily: nextFamily,
-                                  fontDisplayName: pickedOpt?.label ?? nextFamily,
-                                  fontVariantId: undefined,
-                                },
-                                `Replace Missing Font (${item.storedLabel})`
-                              );
-                              setReplacingMissingFont(null);
-                            }}
-                            className="h-6 rounded border border-[#F59E0B]/50 bg-[#0B0D11] px-1.5 text-[11px] text-[#E6EDF3]"
-                          >
-                            <option value="" disabled>
-                              Select replacement...
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                  {missingFonts.map((item) => (
+                    <div
+                      key={item.fontFamily}
+                      className="inline-flex flex-wrap items-center gap-1.5 text-[11px]"
+                    >
+                      <span className="font-medium text-[#FEF3C7]">{item.storedLabel}</span>
+                      <span className="font-mono-tabular text-[#FDE68A]/80">
+                        ({item.layerCount} {item.layerCount === 1 ? 'layer' : 'layers'})
+                      </span>
+                      {replacingMissingFont === item.fontFamily ? (
+                        <select
+                          aria-label={`Choose replacement font for ${item.storedLabel}`}
+                          defaultValue=""
+                          onChange={(e) => {
+                            const nextFamily = e.target.value;
+                            if (!nextFamily || !engine) return;
+                            const pickedOpt = missingFontReplacementOptions.find(
+                              (o) => o.family === nextFamily
+                            );
+                            engine.updateLayerProperties(
+                              item.layerIds,
+                              {
+                                fontFamily: nextFamily,
+                                fontDisplayName: pickedOpt?.label ?? nextFamily,
+                                fontVariantId: undefined,
+                              },
+                              `Replace Missing Font (${item.storedLabel})`
+                            );
+                            setReplacingMissingFont(null);
+                          }}
+                          className="h-6 rounded border border-[#F59E0B]/50 bg-[#0B0D11] px-1.5 text-[11px] text-[#E6EDF3]"
+                        >
+                          <option value="" disabled>
+                            Select replacement...
+                          </option>
+                          {missingFontReplacementOptions.map((opt) => (
+                            <option key={`${opt.isCustom ? 'c' : 's'}:${opt.family}`} value={opt.family}>
+                              {opt.label}
                             </option>
-                            {replacementOptions.map((opt) => (
-                              <option key={`${opt.isCustom ? 'c' : 's'}:${opt.family}`} value={opt.family}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setReplacingMissingFont(item.fontFamily)}
-                            className="text-[11px] font-medium text-[#FEF3C7] underline decoration-[#F59E0B]/60 hover:text-white"
-                          >
-                            Replace
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                          ))}
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setReplacingMissingFont(item.fontFamily)}
+                          className="text-[11px] font-medium text-[#FEF3C7] underline decoration-[#F59E0B]/60 hover:text-white"
+                        >
+                          Replace
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
+            </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFontModalOpen(true)}
-                  className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/50 bg-[#0B0D11]/80 px-2.5 py-1 text-[11px] font-medium text-[#FEF3C7] hover:bg-[#0B0D11]"
-                >
-                  <Type className="h-3 w-3" />
-                  <span>Open Font Manager</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMissingBannerDismissedKey(signature)}
-                  aria-label="Dismiss missing font notification"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded text-[#FDE68A]/80 hover:bg-[#F59E0B]/20 hover:text-[#FEF3C7]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenFontManager}
+                className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/50 bg-[#0B0D11]/80 px-2.5 py-1 text-[11px] font-medium text-[#FEF3C7] hover:bg-[#0B0D11]"
+              >
+                <Type className="h-3 w-3" />
+                <span>Open Font Manager</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMissingBannerDismissedKey(missingFontsSignature)}
+                aria-label="Dismiss missing font notification"
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[#FDE68A]/80 hover:bg-[#F59E0B]/20 hover:text-[#FEF3C7]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
-        );
-      })()}
+        </div>
+      ) : null}
 
       {engine && (snapshot.effectiveTool === 'brush' || Boolean(snapshot.maskEditLayerId)) ? (
         <div
@@ -865,25 +978,24 @@ export function PixiImageEditor({
             activeTool={snapshot.activeTool}
             effectiveTool={snapshot.effectiveTool}
             hasSelection={snapshot.selectedIds.length > 0}
-            onSelectTool={(tool) => engine?.setActiveTool(tool)}
-            onAddImage={() => imageLayerInputRef.current?.click()}
-            onAddText={() => engine?.addTextLayer()}
-            onAddEffect={() => engine?.addEffectLayer('brightness')}
-            onAddMask={() => engine?.addMaskLayer()}
-            onAddGroup={() => engine?.createGroupFromSelection()}
-            onDuplicateSelection={() => engine?.duplicateSelection()}
-            onDeleteSelection={() => engine?.deleteSelection()}
+            onSelectTool={handleSelectTool}
+            onAddImage={handleImportLayerImageClick}
+            onAddText={handleAddText}
+            onAddEffect={handleAddEffect}
+            onAddMask={handleAddMask}
+            onAddGroup={handleAddGroup}
+            onDuplicateSelection={handleDuplicateSelection}
+            onDeleteSelection={handleDeleteSelection}
           />
         ) : null}
 
         <div className="relative min-w-0 flex-1 overflow-hidden bg-[#090B0F]">
           {rulersVisible ? (
             <CanvasRulers
-              viewport={snapshot.viewport}
-              cursorDocPoint={snapshot.cursorDocPoint}
+              engine={engine}
               width={snapshot.document.width}
               height={snapshot.document.height}
-              onAddGuide={(orientation, position) => engine?.addGuideAt(orientation, position)}
+              onAddGuide={handleAddGuide}
             />
           ) : null}
 
@@ -953,8 +1065,8 @@ export function PixiImageEditor({
           {editingTextLayer && engine && !snapshot.originalImagePreview ? (
             <InlineCanvasTextOverlay
               key={editingTextLayer.id}
+              engine={engine}
               layer={editingTextLayer}
-              viewport={snapshot.viewport}
               rulerOffset={rulersVisible ? 22 : 0}
               onChangeText={(nextText) =>
                 engine.updateLayerProperties(
@@ -1008,8 +1120,8 @@ export function PixiImageEditor({
                   selectedCurveNodeId={snapshot.selectedCurveNodeId}
                   brushSettings={snapshot.brushSettings}
                   collapsed={propertiesCollapsed}
-                  onToggleCollapse={() => setPropertiesCollapsed((v) => !v)}
-                  onOpenFontManager={() => setFontModalOpen(true)}
+                  onToggleCollapse={handleTogglePropertiesCollapse}
+                  onOpenFontManager={handleOpenFontManager}
                   onUploadPatternImage={handleUploadPatternImage}
                 />
               </div>
@@ -1024,18 +1136,19 @@ export function PixiImageEditor({
               >
                 <EditorLayersPanel
                   engine={engine}
+                  layers={snapshot.document.layers}
                   selectedIds={snapshot.selectedIds}
                   maskEditLayerId={snapshot.maskEditLayerId}
                   pageBackground={pageBackground}
                   switchingBackground={switchingBaseVersion}
-                  onSwitchPageBackground={(version) => void handleSwitchBaseVersion(version)}
+                  onSwitchPageBackground={handleSwitchBaseVersionStable}
                   originalImagePreview={snapshot.originalImagePreview}
                   onToggleOriginalPreview={
-                    hasOriginalPreview ? () => engine.toggleOriginalImagePreview() : undefined
+                    hasOriginalPreview ? handleToggleOriginalPreview : undefined
                   }
                   collapsed={layersCollapsed}
-                  onToggleCollapse={() => setLayersCollapsed((v) => !v)}
-                  onAddImage={() => imageLayerInputRef.current?.click()}
+                  onToggleCollapse={handleToggleLayersCollapse}
+                  onAddImage={handleImportLayerImageClick}
                 />
               </div>
             </aside>
@@ -1044,12 +1157,11 @@ export function PixiImageEditor({
       </div>
 
       <EditorStatusBar
+        engine={engine}
         docWidth={snapshot.document.width}
         docHeight={snapshot.document.height}
-        zoomPercent={snapshot.zoomPercent}
         effectiveTool={snapshot.effectiveTool}
         maskEditLayerId={snapshot.maskEditLayerId}
-        cursorDocPoint={snapshot.cursorDocPoint}
         selectedCount={snapshot.selectedIds.length}
         layerCount={snapshot.document.layers.length}
         dirty={snapshot.dirty}
@@ -1092,19 +1204,29 @@ export function PixiImageEditor({
   );
 }
 
+const FALLBACK_OVERLAY_VIEWPORT: ViewportSnapshot = {
+  viewport: { x: 48, y: 36, scale: 0.45 },
+  zoomPercent: 45,
+};
+
 function InlineCanvasTextOverlay({
+  engine,
   layer,
-  viewport,
   rulerOffset,
   onChangeText,
   onClose,
 }: {
+  engine: EditorEngine;
   layer: TextLayer;
-  viewport: { x: number; y: number; scale: number };
   rulerOffset: number;
   onChangeText: (nextText: string) => void;
   onClose: () => void;
 }) {
+  const { viewport } = useSyncExternalStore(
+    engine.subscribeViewport,
+    engine.getViewportSnapshot,
+    () => FALLBACK_OVERLAY_VIEWPORT
+  );
   const screenW = Math.max(180, layer.width * Math.abs(layer.scaleX) * viewport.scale);
   const screenH = Math.max(76, layer.height * Math.abs(layer.scaleY) * viewport.scale);
   const screenLeft = rulerOffset + viewport.x + layer.x * viewport.scale;

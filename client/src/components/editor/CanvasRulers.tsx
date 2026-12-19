@@ -1,10 +1,8 @@
-import { useEffect, useRef, type MouseEvent } from 'react';
-import type { DocumentPoint } from '../../editor/EditorDocument.ts';
-import type { ViewportTransform } from '../../editor/SceneManager.ts';
+import { memo, useEffect, useRef, type MouseEvent } from 'react';
+import type { EditorEngine } from '../../editor/EditorEngine.ts';
 
 interface CanvasRulersProps {
-  viewport: ViewportTransform;
-  cursorDocPoint: DocumentPoint | null;
+  engine: EditorEngine | null;
   width: number;
   height: number;
   onAddGuide: (orientation: 'horizontal' | 'vertical', position: number) => void;
@@ -20,9 +18,8 @@ function chooseTickStep(scale: number): number {
   return 2000;
 }
 
-export function CanvasRulers({
-  viewport,
-  cursorDocPoint,
+export const CanvasRulers = memo(function CanvasRulers({
+  engine,
   width,
   height,
   onAddGuide,
@@ -31,110 +28,160 @@ export function CanvasRulers({
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    const topEl = topCanvasRef.current;
-    if (!topEl) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, topEl.clientWidth);
-    const h = 22;
-    topEl.width = w * dpr;
-    topEl.height = h * dpr;
-    const ctx = topEl.getContext('2d');
-    if (!ctx) return;
+    if (!engine) return;
+    let rafId: number | null = null;
 
-    ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#0F1319';
-    ctx.fillRect(0, 0, w, h);
+    const drawRulers = () => {
+      rafId = null;
+      const { viewport } = engine.getViewportSnapshot();
+      const cursorDocPoint = engine.getCursorDocPoint();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    const step = chooseTickStep(viewport.scale);
-    const subStep = step / 5;
-    const startDoc = Math.floor(-viewport.x / viewport.scale / step) * step - step;
-    const endDoc = Math.ceil((w - viewport.x) / viewport.scale / step) * step + step;
+      // Top horizontal ruler
+      const topEl = topCanvasRef.current;
+      if (topEl) {
+        const w = Math.max(1, topEl.clientWidth);
+        const h = 22;
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (topEl.width !== targetW || topEl.height !== targetH) {
+          topEl.width = targetW;
+          topEl.height = targetH;
+        }
+        const ctx = topEl.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.fillStyle = '#0F1319';
+          ctx.fillRect(0, 0, w, h);
 
-    ctx.strokeStyle = '#364152';
-    ctx.fillStyle = '#8B97A8';
-    ctx.font = '10px "JetBrains Mono", monospace';
+          const step = chooseTickStep(viewport.scale);
+          const subStep = step / 5;
+          const startDoc = Math.floor(-viewport.x / viewport.scale / step) * step - step;
+          const endDoc = Math.ceil((w - viewport.x) / viewport.scale / step) * step + step;
 
-    for (let d = startDoc; d <= endDoc; d += subStep) {
-      const sx = Math.round(d * viewport.scale + viewport.x) + 0.5;
-      if (sx < 0 || sx > w) continue;
-      const isMajor = Math.abs(Math.round(d / step) * step - d) < 0.001;
-      ctx.beginPath();
-      ctx.moveTo(sx, isMajor ? 2 : 14);
-      ctx.lineTo(sx, h);
-      ctx.stroke();
+          ctx.strokeStyle = '#364152';
+          ctx.fillStyle = '#8B97A8';
+          ctx.font = '10px "JetBrains Mono", monospace';
+          ctx.beginPath();
+          for (let d = startDoc; d <= endDoc; d += subStep) {
+            const sx = Math.round(d * viewport.scale + viewport.x) + 0.5;
+            if (sx < 0 || sx > w) continue;
+            const isMajor = Math.abs(Math.round(d / step) * step - d) < 0.001;
+            ctx.moveTo(sx, isMajor ? 2 : 14);
+            ctx.lineTo(sx, h);
+          }
+          ctx.stroke();
 
-      if (isMajor) {
-        ctx.fillText(String(Math.round(d)), sx + 3, 11);
+          for (let d = startDoc; d <= endDoc; d += step) {
+            const sx = Math.round(d * viewport.scale + viewport.x) + 0.5;
+            if (sx < 0 || sx > w) continue;
+            ctx.fillText(String(Math.round(d)), sx + 3, 11);
+          }
+
+          if (cursorDocPoint) {
+            const cx = cursorDocPoint.x * viewport.scale + viewport.x;
+            if (cx >= 0 && cx <= w) {
+              ctx.strokeStyle = '#3B82F6';
+              ctx.beginPath();
+              ctx.moveTo(cx, 0);
+              ctx.lineTo(cx, h);
+              ctx.stroke();
+            }
+          }
+        }
       }
+
+      // Left vertical ruler
+      const leftEl = leftCanvasRef.current;
+      if (leftEl) {
+        const w = 22;
+        const h = Math.max(1, leftEl.clientHeight);
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (leftEl.width !== targetW || leftEl.height !== targetH) {
+          leftEl.width = targetW;
+          leftEl.height = targetH;
+        }
+        const ctx = leftEl.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.fillStyle = '#0F1319';
+          ctx.fillRect(0, 0, w, h);
+
+          const step = chooseTickStep(viewport.scale);
+          const subStep = step / 5;
+          const startDoc = Math.floor(-viewport.y / viewport.scale / step) * step - step;
+          const endDoc = Math.ceil((h - viewport.y) / viewport.scale / step) * step + step;
+
+          ctx.strokeStyle = '#364152';
+          ctx.fillStyle = '#8B97A8';
+          ctx.font = '10px "JetBrains Mono", monospace';
+          ctx.beginPath();
+          for (let d = startDoc; d <= endDoc; d += subStep) {
+            const sy = Math.round(d * viewport.scale + viewport.y) + 0.5;
+            if (sy < 0 || sy > h) continue;
+            const isMajor = Math.abs(Math.round(d / step) * step - d) < 0.001;
+            ctx.moveTo(isMajor ? 2 : 14, sy);
+            ctx.lineTo(w, sy);
+          }
+          ctx.stroke();
+
+          for (let d = startDoc; d <= endDoc; d += step) {
+            const sy = Math.round(d * viewport.scale + viewport.y) + 0.5;
+            if (sy < 0 || sy > h) continue;
+            const label = String(Math.round(d));
+            ctx.save();
+            ctx.translate(11, sy + 3);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillText(label, -ctx.measureText(label).width, 0);
+            ctx.restore();
+          }
+
+          if (cursorDocPoint) {
+            const cy = cursorDocPoint.y * viewport.scale + viewport.y;
+            if (cy >= 0 && cy <= h) {
+              ctx.strokeStyle = '#3B82F6';
+              ctx.beginPath();
+              ctx.moveTo(0, cy);
+              ctx.lineTo(w, cy);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+    };
+
+    const scheduleDraw = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(drawRulers);
+    };
+
+    // Draw immediately on mount / document dimension change
+    drawRulers();
+
+    const unsubViewport = engine.subscribeViewport(scheduleDraw);
+    const unsubCursor = engine.subscribeCursor(scheduleDraw);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(scheduleDraw);
+      if (topCanvasRef.current) ro.observe(topCanvasRef.current);
+      if (leftCanvasRef.current) ro.observe(leftCanvasRef.current);
     }
 
-    if (cursorDocPoint) {
-      const cx = cursorDocPoint.x * viewport.scale + viewport.x;
-      if (cx >= 0 && cx <= w) {
-        ctx.strokeStyle = '#3B82F6';
-        ctx.beginPath();
-        ctx.moveTo(cx, 0);
-        ctx.lineTo(cx, h);
-        ctx.stroke();
+    return () => {
+      unsubViewport();
+      unsubCursor();
+      ro?.disconnect();
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
       }
-    }
-  }, [viewport, cursorDocPoint, width]);
-
-  useEffect(() => {
-    const leftEl = leftCanvasRef.current;
-    if (!leftEl) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = 22;
-    const h = Math.max(1, leftEl.clientHeight);
-    leftEl.width = w * dpr;
-    leftEl.height = h * dpr;
-    const ctx = leftEl.getContext('2d');
-    if (!ctx) return;
-
-    ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#0F1319';
-    ctx.fillRect(0, 0, w, h);
-
-    const step = chooseTickStep(viewport.scale);
-    const subStep = step / 5;
-    const startDoc = Math.floor(-viewport.y / viewport.scale / step) * step - step;
-    const endDoc = Math.ceil((h - viewport.y) / viewport.scale / step) * step + step;
-
-    ctx.strokeStyle = '#364152';
-    ctx.fillStyle = '#8B97A8';
-    ctx.font = '10px "JetBrains Mono", monospace';
-
-    for (let d = startDoc; d <= endDoc; d += subStep) {
-      const sy = Math.round(d * viewport.scale + viewport.y) + 0.5;
-      if (sy < 0 || sy > h) continue;
-      const isMajor = Math.abs(Math.round(d / step) * step - d) < 0.001;
-      ctx.beginPath();
-      ctx.moveTo(isMajor ? 2 : 14, sy);
-      ctx.lineTo(w, sy);
-      ctx.stroke();
-
-      if (isMajor) {
-        ctx.save();
-        ctx.translate(11, sy + 3);
-        ctx.rotate(-Math.PI / 2);
-        ctx.fillText(String(Math.round(d)), -ctx.measureText(String(Math.round(d))).width, 0);
-        ctx.restore();
-      }
-    }
-
-    if (cursorDocPoint) {
-      const cy = cursorDocPoint.y * viewport.scale + viewport.y;
-      if (cy >= 0 && cy <= h) {
-        ctx.strokeStyle = '#3B82F6';
-        ctx.beginPath();
-        ctx.moveTo(0, cy);
-        ctx.lineTo(w, cy);
-        ctx.stroke();
-      }
-    }
-  }, [viewport, cursorDocPoint, height]);
+    };
+  }, [engine, width, height]);
 
   const handleTopClick = (e: MouseEvent<HTMLCanvasElement>) => {
+    if (!engine) return;
+    const { viewport } = engine.getViewportSnapshot();
     const rect = e.currentTarget.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     const docX = Math.round((localX - viewport.x) / viewport.scale);
@@ -142,6 +189,8 @@ export function CanvasRulers({
   };
 
   const handleLeftClick = (e: MouseEvent<HTMLCanvasElement>) => {
+    if (!engine) return;
+    const { viewport } = engine.getViewportSnapshot();
     const rect = e.currentTarget.getBoundingClientRect();
     const localY = e.clientY - rect.top;
     const docY = Math.round((localY - viewport.y) / viewport.scale);
@@ -175,4 +224,4 @@ export function CanvasRulers({
       />
     </>
   );
-}
+});

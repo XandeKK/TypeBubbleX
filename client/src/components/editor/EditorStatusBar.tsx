@@ -1,13 +1,53 @@
+import { memo, useCallback, useSyncExternalStore } from 'react';
 import type { EditorToolId } from '../../../../shared/types/editor.ts';
-import type { DocumentPoint } from '../../editor/EditorDocument.ts';
+import type { EditorEngine, ViewportSnapshot } from '../../editor/EditorEngine.ts';
+
+const FALLBACK_VIEWPORT_SNAPSHOT: ViewportSnapshot = {
+  viewport: { x: 48, y: 36, scale: 0.45 },
+  zoomPercent: 45,
+};
+
+function StatusZoomReadout({ engine }: { engine: EditorEngine | null }) {
+  const subscribe = useCallback(
+    (listener: () => void) => (engine ? engine.subscribeViewport(listener) : () => {}),
+    [engine]
+  );
+  const getSnapshot = useCallback(
+    () => (engine ? engine.getViewportSnapshot() : FALLBACK_VIEWPORT_SNAPSHOT),
+    [engine]
+  );
+  const { zoomPercent } = useSyncExternalStore(subscribe, getSnapshot);
+
+  return <span className="inline-block w-[74px] shrink-0 font-mono-tabular">Zoom: {zoomPercent}%</span>;
+}
+
+function StatusCursorReadout({ engine }: { engine: EditorEngine | null }) {
+  const subscribe = useCallback(
+    (listener: () => void) => (engine ? engine.subscribeCursor(listener) : () => {}),
+    [engine]
+  );
+  const getSnapshot = useCallback(
+    () => (engine ? engine.getCursorDocPoint() : null),
+    [engine]
+  );
+  const cursorDocPoint = useSyncExternalStore(subscribe, getSnapshot);
+
+  return (
+    <span className="inline-block w-[128px] shrink-0 font-mono-tabular">
+      Cursor:{' '}
+      {cursorDocPoint
+        ? `${Math.round(cursorDocPoint.x)}, ${Math.round(cursorDocPoint.y)}`
+        : '—'}
+    </span>
+  );
+}
 
 interface EditorStatusBarProps {
+  engine: EditorEngine | null;
   docWidth: number;
   docHeight: number;
-  zoomPercent: number;
   effectiveTool: EditorToolId;
   maskEditLayerId?: string | null;
-  cursorDocPoint: DocumentPoint | null;
   selectedCount: number;
   layerCount: number;
   dirty: boolean;
@@ -26,13 +66,12 @@ const TOOL_LABELS: Record<EditorToolId, string> = {
   zoom: 'Zoom',
 };
 
-export function EditorStatusBar({
+export const EditorStatusBar = memo(function EditorStatusBar({
+  engine,
   docWidth,
   docHeight,
-  zoomPercent,
   effectiveTool,
   maskEditLayerId = null,
-  cursorDocPoint,
   selectedCount,
   layerCount,
   dirty,
@@ -40,36 +79,47 @@ export function EditorStatusBar({
   lastSavedAt,
 }: EditorStatusBarProps) {
   return (
-    <div className="flex min-h-[28px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#1E2532] bg-[#11151C] px-3 py-1 text-[11px] text-[#8B97A8]">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <span className="font-mono-tabular text-[#C9D3DF]">
+    <div
+      data-testid="editor-status-bar"
+      className="flex h-[28px] shrink-0 flex-nowrap items-center justify-between gap-3 overflow-hidden whitespace-nowrap border-t border-[#1E2532] bg-[#11151C] px-3 text-[11px] text-[#8B97A8]"
+    >
+      <div className="flex min-w-0 flex-nowrap items-center gap-2.5 overflow-hidden">
+        <span className="shrink-0 font-mono-tabular text-[#C9D3DF]">
           {docWidth} × {docHeight}px
         </span>
-        <span aria-hidden="true">·</span>
-        <span className="font-mono-tabular">Zoom: {zoomPercent}%</span>
-        <span aria-hidden="true">·</span>
-        <span>Tool: {TOOL_LABELS[effectiveTool]}</span>
+        <span aria-hidden="true" className="shrink-0">
+          ·
+        </span>
+        <StatusZoomReadout engine={engine} />
+        <span aria-hidden="true" className="shrink-0">
+          ·
+        </span>
+        <span className="shrink-0">Tool: {TOOL_LABELS[effectiveTool]}</span>
         {maskEditLayerId ? (
           <>
-            <span aria-hidden="true">·</span>
-            <span className="font-medium text-[#F59E0B]">Mask Edit Mode</span>
+            <span aria-hidden="true" className="shrink-0">
+              ·
+            </span>
+            <span className="shrink-0 font-medium text-[#F59E0B]">Mask Edit Mode</span>
           </>
         ) : null}
-        <span aria-hidden="true">·</span>
-        <span className="font-mono-tabular">
-          Cursor:{' '}
-          {cursorDocPoint
-            ? `${Math.round(cursorDocPoint.x)}, ${Math.round(cursorDocPoint.y)}`
-            : '—'}
+        <span aria-hidden="true" className="shrink-0">
+          ·
         </span>
+        <StatusCursorReadout engine={engine} />
       </div>
 
-      <div className="flex items-center gap-3">
-        <span className="font-mono-tabular">
+      <div className="flex shrink-0 flex-nowrap items-center gap-3">
+        <span className="shrink-0 font-mono-tabular">
           Selected: {selectedCount} / {layerCount} layer(s)
         </span>
-        <span aria-hidden="true">·</span>
-        <span>
+        <span aria-hidden="true" className="shrink-0">
+          ·
+        </span>
+        <span
+          data-testid="editor-status-save-label"
+          className="inline-block w-[148px] shrink-0 truncate text-right font-mono-tabular"
+        >
           {saving
             ? 'Saving document...'
             : dirty
@@ -81,4 +131,4 @@ export function EditorStatusBar({
       </div>
     </div>
   );
-}
+});

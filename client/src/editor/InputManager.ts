@@ -57,6 +57,10 @@ export interface InputEngineHost {
   setIsPanning(panning: boolean): void;
   onFilesDropped(files: File[], docPoint: DocumentPoint): void;
   requestRender(): void;
+  renderTransformDragFrame(): void;
+  beginPointerInteraction(): void;
+  endPointerInteraction(): void;
+  requestManualSave(): void;
 }
 
 type PointerMode =
@@ -140,6 +144,7 @@ export class InputManager {
   private onPointerDown = (event: PointerEvent): void => {
     if (!this.element) return;
     this.element.focus({ preventScroll: true });
+    this.host.beginPointerInteraction();
 
     this.lastScreenX = event.clientX;
     this.lastScreenY = event.clientY;
@@ -150,15 +155,15 @@ export class InputManager {
       // Ignore synthetic events
     }
 
-    const docPoint = this.host.screenToDocument(event.clientX, event.clientY);
-    this.host.setCursorDocPoint(docPoint);
-
     if (event.button === 1 || this.host.getEffectiveTool() === 'pan') {
       event.preventDefault();
       this.pointerMode = 'pan';
       this.host.setIsPanning(true);
       return;
     }
+
+    const docPoint = this.host.screenToDocument(event.clientX, event.clientY);
+    this.host.setCursorDocPoint(docPoint);
 
     if (event.button !== 0) return;
 
@@ -282,26 +287,30 @@ export class InputManager {
   };
 
   private onPointerMove = (event: PointerEvent): void => {
-    const docPoint = this.host.screenToDocument(event.clientX, event.clientY);
-    this.host.setCursorDocPoint(docPoint);
-
+    // Hot path: during pan, skip screenToDocument / getBoundingClientRect / cursor updates completely
     if (this.pointerMode === 'pan') {
       const dx = event.clientX - this.lastScreenX;
       const dy = event.clientY - this.lastScreenY;
       this.lastScreenX = event.clientX;
       this.lastScreenY = event.clientY;
-      this.host.panByScreenDelta(dx, dy);
+      if (dx !== 0 || dy !== 0) {
+        this.host.panByScreenDelta(dx, dy);
+      }
       return;
     }
 
-    if (this.pointerMode === 'brush_stroke') {
-      this.host.appendBrushPoint(docPoint);
-      return;
-    }
+    const docPoint = this.host.screenToDocument(event.clientX, event.clientY);
 
     if (this.pointerMode === 'transform' && this.host.isTransforming()) {
       this.host.updateTransformDrag(docPoint, event.shiftKey);
-      this.host.requestRender();
+      this.host.renderTransformDragFrame();
+      return;
+    }
+
+    this.host.setCursorDocPoint(docPoint);
+
+    if (this.pointerMode === 'brush_stroke') {
+      this.host.appendBrushPoint(docPoint);
       return;
     }
 
@@ -364,6 +373,7 @@ export class InputManager {
     }
 
     this.pointerMode = 'none';
+    this.host.endPointerInteraction();
   };
 
   private onPointerLeave = (): void => {
@@ -406,6 +416,12 @@ export class InputManager {
         event.preventDefault();
         this.host.setSpacePanActive(true);
       }
+      return;
+    }
+
+    if (mod && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      this.host.requestManualSave();
       return;
     }
 
