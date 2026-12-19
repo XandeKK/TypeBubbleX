@@ -113,6 +113,21 @@ export function PixiImageEditor({
   const engineRef = useRef<EditorEngine | null>(null);
   engineRef.current = engine;
 
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const initialBackgroundVersionRef = useRef(initialBackgroundVersion);
+  initialBackgroundVersionRef.current = initialBackgroundVersion;
+  const onBackgroundVersionAppliedRef = useRef(onBackgroundVersionApplied);
+  onBackgroundVersionAppliedRef.current = onBackgroundVersionApplied;
+  const onSaveStatusChangeRef = useRef(onSaveStatusChange);
+  onSaveStatusChangeRef.current = onSaveStatusChange;
+
   // Ensure custom font library metadata is available when the editor opens (skip redundant full fetches)
   useEffect(() => {
     if (fontRegistry.isLibraryLoaded()) return;
@@ -134,35 +149,73 @@ export function PixiImageEditor({
       docData: EditorDocumentData,
       pageIdOverride?: string,
       targetEngine?: EditorEngine | null,
-      savedVersion?: number
+      savedVersion?: number,
+      options?: { useLatestIfActive?: boolean; silent?: boolean }
     ) => {
       const targetPageId = pageIdOverride ?? selectedPageRef.current?.id;
       if (!targetPageId) return;
       const activeEngine = targetEngine ?? engineRef.current;
-      const capturedVersion = savedVersion ?? activeEngine?.getMutationVersion();
+      const initialVersion = savedVersion ?? activeEngine?.getMutationVersion();
 
-      inFlightSavesRef.current += 1;
-      setSavingDoc(true);
-      setEditorError(null);
+      if (activeEngine && (!pageIdOverride || pageIdOverride === loadedPageIdRef.current)) {
+        activeEngine.cancelPendingAutoSave();
+      }
+
+      const trackUiState = !options?.silent && isMountedRef.current;
+      if (trackUiState) {
+        inFlightSavesRef.current += 1;
+        setSavingDoc(true);
+        setEditorError(null);
+      }
 
       const runSave = async () => {
         try {
+          let payloadDoc = docData;
+          let versionToMark = initialVersion;
+
+          // When executing a queued autosave for the still-active page, capture the latest
+          // document state so queued saves never overwrite newer edits with stale snapshots.
+          if (
+            options?.useLatestIfActive &&
+            activeEngine &&
+            !activeEngine.isDestroyed() &&
+            loadedPageIdRef.current === targetPageId
+          ) {
+            if (!activeEngine.getSnapshot().dirty) {
+              return;
+            }
+            payloadDoc = activeEngine.document.cloneData();
+            versionToMark = activeEngine.getMutationVersion();
+            activeEngine.cancelPendingAutoSave();
+          }
+
           const saved = await dataService.chapters.saveEditorDocument(
             projectId,
             chapterId,
             targetPageId,
-            { document: docData }
+            { document: payloadDoc }
           );
-          setLastSavedAt(saved.updated_at);
-          if (activeEngine && (!pageIdOverride || pageIdOverride === selectedPageRef.current?.id)) {
-            activeEngine.markClean(capturedVersion);
+
+          if (isMountedRef.current && loadedPageIdRef.current === targetPageId) {
+            setLastSavedAt(saved.updated_at);
+          }
+          if (
+            activeEngine &&
+            !activeEngine.isDestroyed() &&
+            loadedPageIdRef.current === targetPageId
+          ) {
+            activeEngine.markClean(versionToMark);
           }
         } catch (err) {
-          setEditorError(err instanceof Error ? err.message : 'Failed to save editor document.');
+          if (isMountedRef.current && !options?.silent) {
+            setEditorError(err instanceof Error ? err.message : 'Failed to save editor document.');
+          }
         } finally {
-          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
-          if (inFlightSavesRef.current === 0) {
-            setSavingDoc(false);
+          if (trackUiState) {
+            inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+            if (isMountedRef.current && inFlightSavesRef.current === 0) {
+              setSavingDoc(false);
+            }
           }
         }
       };
@@ -253,7 +306,8 @@ export function PixiImageEditor({
           doc,
           loadedPageIdRef.current ?? undefined,
           instance,
-          instance.getMutationVersion()
+          instance.getMutationVersion(),
+          { useLatestIfActive: true }
         ),
       onImportImageFiles: (files, dropPoint) => importFilesRef.current(files, dropPoint),
     });
@@ -270,13 +324,9 @@ export function PixiImageEditor({
       cancelled = true;
       const dirtyPageId = loadedPageIdRef.current;
       if (dirtyPageId && instance.getSnapshot().dirty) {
-        void dataService.chapters
-          .saveEditorDocument(projectId, chapterId, dirtyPageId, {
-            document: instance.document.cloneData(),
-          })
-          .catch(() => {
-            // Best-effort flush on unmount
-          });
+        const snapshotDoc = instance.document.cloneData();
+        const capturedVersion = instance.getMutationVersion();
+        void persistRef.current(snapshotDoc, dirtyPageId, null, capturedVersion, { silent: true });
       }
       loadedPageIdRef.current = null;
       instance.destroy();
@@ -295,30 +345,36 @@ export function PixiImageEditor({
 
   const snapshot = useSyncExternalStore(subscribe, getSnapshot);
 
+  // Load page document ONLY when the active page or engine instance actually changes.
+  // Never re-run on parent re-renders, save-status updates, or callback identity changes.
   useEffect(() => {
-    if (!selectedPage || !engine) return;
+    const targetPageId = selectedPage?.id;
+    if (!targetPageId || !engine) return;
+    if (loadedPageIdRef.current === targetPageId) return;
+
     let active = true;
 
     const previousPageId = loadedPageIdRef.current;
-    if (previousPageId && previousPageId !== selectedPage.id && engine.getSnapshot().dirty) {
-      void dataService.chapters
-        .saveEditorDocument(projectId, chapterId, previousPageId, {
-          document: engine.document.cloneData(),
-        })
-        .catch(() => {
-          // Best-effort flush before switching pages
-        });
-    }
+    const pendingFlush =
+      previousPageId && previousPageId !== targetPageId && engine.getSnapshot().dirty
+        ? persistRef.current(
+            engine.document.cloneData(),
+            previousPageId,
+            engine,
+            engine.getMutationVersion(),
+            { silent: true }
+          )
+        : Promise.resolve();
 
     setLoadingDoc(true);
     setEditorError(null);
 
-    void dataService.chapters
-      .getEditorDocument(projectId, chapterId, selectedPage.id)
+    void pendingFlush
+      .then(() => dataService.chapters.getEditorDocument(projectId, chapterId, targetPageId))
       .then(async (record) => {
-        if (!active) return;
+        if (!active || engine.isDestroyed()) return;
         let finalRecord = record;
-        const desiredVersion = initialBackgroundVersion;
+        const desiredVersion = initialBackgroundVersionRef.current;
         const bg = record.document.pageBackground;
         if (
           desiredVersion &&
@@ -330,20 +386,20 @@ export function PixiImageEditor({
             finalRecord = await dataService.chapters.setEditorBackground(
               projectId,
               chapterId,
-              selectedPage.id,
+              targetPageId,
               desiredVersion
             );
           } catch {
             // Fall back to fetched document if requested version is unavailable
           }
         }
-        if (desiredVersion) {
-          onBackgroundVersionApplied?.();
-        }
-        if (!active) return;
-        loadedPageIdRef.current = selectedPage.id;
+        if (!active || engine.isDestroyed()) return;
+        loadedPageIdRef.current = targetPageId;
         engine.loadDocument(finalRecord.document, true);
         setLastSavedAt(finalRecord.updated_at);
+        if (desiredVersion) {
+          onBackgroundVersionAppliedRef.current?.();
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -356,14 +412,48 @@ export function PixiImageEditor({
     return () => {
       active = false;
     };
-  }, [
-    projectId,
-    chapterId,
-    selectedPage?.id,
-    engine,
-    initialBackgroundVersion,
-    onBackgroundVersionApplied,
-  ]);
+  }, [projectId, chapterId, selectedPage?.id, engine]);
+
+  // If an explicit preferred background version arrives for the ALREADY-loaded page,
+  // swap only the locked background texture in place without reloading/resetting the document.
+  useEffect(() => {
+    const targetPageId = selectedPage?.id;
+    if (!initialBackgroundVersion || !targetPageId || !engine) return;
+    if (loadedPageIdRef.current !== targetPageId) return;
+
+    let active = true;
+    const bg = engine.getPageBackground();
+    if (
+      !bg ||
+      bg.activeVersion === initialBackgroundVersion ||
+      (initialBackgroundVersion === 'clean' && !bg.cleanAssetId)
+    ) {
+      onBackgroundVersionAppliedRef.current?.();
+      return;
+    }
+
+    void dataService.chapters
+      .setEditorBackground(projectId, chapterId, targetPageId, initialBackgroundVersion)
+      .then(async (updatedRecord) => {
+        if (!active || engine.isDestroyed() || loadedPageIdRef.current !== targetPageId) return;
+        if (updatedRecord.document.pageBackground) {
+          engine.document.getData().pageBackground = { ...updatedRecord.document.pageBackground };
+        }
+        await engine.switchPageBackgroundVersion(initialBackgroundVersion, { markDirty: false });
+        if (!active) return;
+        setLastSavedAt(updatedRecord.updated_at);
+        onBackgroundVersionAppliedRef.current?.();
+      })
+      .catch(() => {
+        if (active) {
+          onBackgroundVersionAppliedRef.current?.();
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initialBackgroundVersion, projectId, chapterId, selectedPage?.id, engine]);
 
   const handleExportEditedPage = async () => {
     if (!selectedPage || !engine) return;
@@ -498,19 +588,20 @@ export function PixiImageEditor({
   };
 
   useEffect(() => {
-    if (!onSaveStatusChange) return;
+    const notify = onSaveStatusChangeRef.current;
+    if (!notify) return;
     if (exportingEdited) {
-      onSaveStatusChange({ tone: 'saving', label: 'Rendering page...' });
+      notify({ tone: 'saving', label: 'Rendering page...' });
     } else if (savingDoc) {
-      onSaveStatusChange({ tone: 'saving', label: 'Saving document...' });
+      notify({ tone: 'saving', label: 'Saving document...' });
     } else if (snapshot.dirty) {
-      onSaveStatusChange({ tone: 'dirty', label: 'Unsaved changes' });
+      notify({ tone: 'dirty', label: 'Unsaved changes' });
     } else if (lastSavedAt) {
-      onSaveStatusChange({ tone: 'saved', label: 'Saved' });
+      notify({ tone: 'saved', label: 'Saved' });
     } else {
-      onSaveStatusChange(null);
+      notify(null);
     }
-  }, [exportingEdited, savingDoc, snapshot.dirty, lastSavedAt, onSaveStatusChange]);
+  }, [exportingEdited, savingDoc, snapshot.dirty, lastSavedAt]);
 
   return (
     <div
@@ -861,6 +952,7 @@ export function PixiImageEditor({
           {/* Synchronized HTML Text Input Overlay for real-time on-canvas typing */}
           {editingTextLayer && engine && !snapshot.originalImagePreview ? (
             <InlineCanvasTextOverlay
+              key={editingTextLayer.id}
               layer={editingTextLayer}
               viewport={snapshot.viewport}
               rulerOffset={rulersVisible ? 22 : 0}

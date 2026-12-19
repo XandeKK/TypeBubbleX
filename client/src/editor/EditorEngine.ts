@@ -438,8 +438,19 @@ export class EditorEngine implements InputEngineHost {
     }
   }
 
+  public isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
   public getMutationVersion(): number {
     return this.mutationVersion;
+  }
+
+  public cancelPendingAutoSave(): void {
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
   }
 
   public markClean(savedVersion?: number): void {
@@ -1424,6 +1435,7 @@ export class EditorEngine implements InputEngineHost {
     });
     this.selection.selectSingle(layer.id);
     this.editingTextLayerId = layer.id;
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
@@ -1434,6 +1446,7 @@ export class EditorEngine implements InputEngineHost {
     });
     this.selection.selectSingle(layer.id);
     this.editingTextLayerId = layer.id;
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
@@ -1441,6 +1454,7 @@ export class EditorEngine implements InputEngineHost {
     const layer = this.layers.createTextLayer();
     this.selection.selectSingle(layer.id);
     this.editingTextLayerId = layer.id;
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
@@ -1536,6 +1550,7 @@ export class EditorEngine implements InputEngineHost {
     const created = this.layers.duplicateLayers(this.selection.getSelectedIds());
     if (created.length > 0) {
       this.selection.setSelection(created.map((c) => c.id));
+      this.syncDocumentFontPins();
       this.syncAndRender(true);
     }
   }
@@ -1544,6 +1559,7 @@ export class EditorEngine implements InputEngineHost {
     const created = this.layers.duplicateLayers([layerId]);
     if (created.length > 0) {
       this.selection.setSelection(created.map((c) => c.id));
+      this.syncDocumentFontPins();
       this.syncAndRender(true);
     }
   }
@@ -1553,12 +1569,14 @@ export class EditorEngine implements InputEngineHost {
     if (ids.length === 0) return;
     this.layers.deleteLayers(ids);
     this.assetManager.pruneUnused(this.document.getReferencedAssetIds());
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
   public deleteLayer(layerId: string): void {
     this.layers.deleteLayers([layerId]);
     this.assetManager.pruneUnused(this.document.getReferencedAssetIds());
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
@@ -1589,6 +1607,7 @@ export class EditorEngine implements InputEngineHost {
 
     this.history.execute(this.document, new AddLayersCommand(toInsert, 'Paste Layer'));
     this.selection.setSelection(toInsert.map((l) => l.id));
+    this.syncDocumentFontPins();
     this.syncAndRender(true);
   }
 
@@ -1631,6 +1650,7 @@ export class EditorEngine implements InputEngineHost {
   public undo(): void {
     const undone = this.history.undo(this.document);
     if (undone) {
+      this.syncDocumentFontPins();
       this.syncAndRender(true);
     }
   }
@@ -1638,6 +1658,7 @@ export class EditorEngine implements InputEngineHost {
   public redo(): void {
     const redone = this.history.redo(this.document);
     if (redone) {
+      this.syncDocumentFontPins();
       this.syncAndRender(true);
     }
   }

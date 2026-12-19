@@ -98,6 +98,8 @@ export function ChapterWorkspaceView({
   const [deletingPage, setDeletingPage] = useState(false);
 
   const loadSeqRef = useRef(0);
+  const initialPageIdRef = useRef(initialPageId);
+  initialPageIdRef.current = initialPageId;
 
   const loadWorkspaceData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -117,7 +119,10 @@ export function ChapterWorkspaceView({
       setGlossary(glossaryPayload.entries);
       setSelectedPageId((prev) => {
         if (prev && detail.pages.some((p) => p.id === prev)) return prev;
-        if (initialPageId && detail.pages.some((p) => p.id === initialPageId)) return initialPageId;
+        const requestedInitial = initialPageIdRef.current;
+        if (requestedInitial && detail.pages.some((p) => p.id === requestedInitial)) {
+          return requestedInitial;
+        }
         return detail.pages[0]?.id ?? null;
       });
     } catch (err) {
@@ -128,7 +133,7 @@ export function ChapterWorkspaceView({
         setLoading(false);
       }
     }
-  }, [project.id, chapterId, initialPageId]);
+  }, [project.id, chapterId]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -142,6 +147,42 @@ export function ChapterWorkspaceView({
   useEffect(() => {
     setSaveStatus(null);
   }, [workspaceMode]);
+
+  const handleSaveStatusChange = useCallback((next: WorkspaceSaveStatus | null) => {
+    setSaveStatus((prev) => {
+      if (prev === next) return prev;
+      if (prev && next && prev.tone === next.tone && prev.label === next.label) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearPreferredEditorBg = useCallback(() => {
+    setPreferredEditorBg(null);
+  }, []);
+
+  const handleEditorSelectPage = useCallback((pageId: string) => {
+    setPreferredEditorBg(null);
+    setSelectedPageId(pageId);
+  }, []);
+
+  const handleOpenImportModal = useCallback(() => {
+    setDroppedImportFiles([]);
+    setImportModalOpen(true);
+  }, []);
+
+  const handleRequestDeletePage = useCallback((page: PageDetail) => {
+    setPageToDelete(page);
+  }, []);
+
+  const handleEditedPageUploaded = useCallback(
+    (pages: PageDetail[]) => {
+      setChapter((prev) => (prev ? { ...prev, pages } : prev));
+      void onProjectUpdated();
+    },
+    [onProjectUpdated]
+  );
 
   const selectedPage = useMemo(() => {
     if (!chapter || !selectedPageId) return null;
@@ -197,21 +238,24 @@ export function ChapterWorkspaceView({
     }
   }, [project.id, chapterId, onProjectUpdated]);
 
-  const handlePageStatusChange = async (pageId: string, status: PageStatus) => {
-    setError(null);
-    try {
-      const pages = await dataService.chapters.updatePageStatus(
-        project.id,
-        chapterId,
-        pageId,
-        status
-      );
-      setChapter((prev) => (prev ? { ...prev, pages } : prev));
-      await onProjectUpdated();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update page status.');
-    }
-  };
+  const handlePageStatusChange = useCallback(
+    async (pageId: string, status: PageStatus) => {
+      setError(null);
+      try {
+        const pages = await dataService.chapters.updatePageStatus(
+          project.id,
+          chapterId,
+          pageId,
+          status
+        );
+        setChapter((prev) => (prev ? { ...prev, pages } : prev));
+        await onProjectUpdated();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to update page status.');
+      }
+    },
+    [project.id, chapterId, onProjectUpdated]
+  );
 
   const handleConfirmDeletePage = async () => {
     if (!pageToDelete) return;
@@ -437,7 +481,7 @@ export function ChapterWorkspaceView({
             locations={locations}
             glossary={glossary}
             legacyTranslations={pageTranslations}
-            onSaveStatusChange={setSaveStatus}
+            onSaveStatusChange={handleSaveStatusChange}
             onOpenProjectTab={onOpenProjectTab}
             onOpenAiSettings={onOpenAiSettings}
             onOpenImageEditor={() => {
@@ -451,23 +495,14 @@ export function ChapterWorkspaceView({
             chapterId={chapter.id}
             pages={chapter.pages}
             selectedPage={selectedPage}
-            onSelectPage={(pageId) => {
-              setPreferredEditorBg(null);
-              setSelectedPageId(pageId);
-            }}
+            onSelectPage={handleEditorSelectPage}
             initialBackgroundVersion={preferredEditorBg}
-            onBackgroundVersionApplied={() => setPreferredEditorBg(null)}
-            onSaveStatusChange={setSaveStatus}
-            onImportChapterPages={() => {
-              setDroppedImportFiles([]);
-              setImportModalOpen(true);
-            }}
+            onBackgroundVersionApplied={handleClearPreferredEditorBg}
+            onSaveStatusChange={handleSaveStatusChange}
+            onImportChapterPages={handleOpenImportModal}
             onPageStatusChange={handlePageStatusChange}
-            onDeletePage={(page) => setPageToDelete(page)}
-            onEditedPageUploaded={(pages) => {
-              setChapter((prev) => (prev ? { ...prev, pages } : prev));
-              void onProjectUpdated();
-            }}
+            onDeletePage={handleRequestDeletePage}
+            onEditedPageUploaded={handleEditedPageUploaded}
           />
         ) : (
           <ChapterReadingPreviewView
