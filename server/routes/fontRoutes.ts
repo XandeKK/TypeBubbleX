@@ -5,9 +5,11 @@ import {
   createFontCategory,
   deleteFont,
   deleteFontCategory,
+  getFontsByIds,
   getFontsUsage,
   importFonts,
   listFonts,
+  listFontsPage,
   serveFontFile,
   updateFont,
 } from '../controllers/fontController.ts';
@@ -31,12 +33,14 @@ const createCategorySchema = z.object({
 });
 
 const fontIdsSchema = z.object({
-  fontIds: z.array(z.string().trim().min(1)).min(1).max(500),
+  fontIds: z.array(z.string().trim().min(1)).min(1).max(5000),
 });
 
 export const fontRouter = Router();
 
 fontRouter.get('/', listFonts);
+fontRouter.get('/page', listFontsPage);
+fontRouter.post('/by-ids', validateBody(fontIdsSchema), getFontsByIds);
 fontRouter.post('/import', uploadFontMiddleware.array('files', 250), (req, res, next) => {
   void importFonts(req, res).catch(next);
 });

@@ -1,5 +1,7 @@
 import type { EditorDocumentData, TextFontWeight, TextLayer } from '../types/editor.ts';
-import type { FontEntity } from '../types/font.ts';
+import type { FontEntity, FontFamilyGroup } from '../types/font.ts';
+
+export type { FontFamilyGroup };
 
 export const BUILTIN_SYSTEM_FONT_FAMILIES = [
   'DM Sans',
@@ -20,27 +22,6 @@ const KNOWN_GENERIC_OR_BUILTIN_FAMILIES = new Set<string>([
   'monospace',
   'system-ui',
 ]);
-
-export interface FontFamilyGroup {
-  /** Stable lowercase key derived from metadata_family_name */
-  familyKey: string;
-  /** Canonical family display name from OpenType metadata */
-  familyName: string;
-  /** Preferred label including custom alias when defined */
-  displayLabel: string;
-  /** All distinct user aliases assigned across variants of this family */
-  aliases: string[];
-  /** Sorted variants belonging to this family */
-  variants: FontEntity[];
-  /** Preferred base variant (Regular 400 normal if present, otherwise closest) */
-  defaultVariant: FontEntity;
-  hasRealBold: boolean;
-  hasRealItalic: boolean;
-  hasRealBoldItalic: boolean;
-  isFavorite: boolean;
-  categoryIds: string[];
-  formats: string[];
-}
 
 export interface ResolvedTextFont {
   status: 'installed' | 'system' | 'missing';

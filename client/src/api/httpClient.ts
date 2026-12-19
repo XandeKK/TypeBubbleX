@@ -19,7 +19,7 @@ export class ApiClientError extends Error {
   }
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
 
 async function parseResponse<T>(response: Response): Promise<T> {
   let payload: ApiResponse<T> | null = null;

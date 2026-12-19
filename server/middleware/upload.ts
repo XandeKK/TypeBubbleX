@@ -54,7 +54,20 @@ export const uploadImageMiddleware = multer({
 const ALLOWED_FONT_IMPORT_EXTENSIONS = new Set(['.ttf', '.otf', '.woff', '.woff2', '.zip']);
 
 export const uploadFontMiddleware = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      const tempDir = path.join(env.storageDir, 'temp', 'font-uploads');
+      if (!fs.existsSync(tempDir)) {
+        fs.mkdirSync(tempDir, { recursive: true });
+      }
+      cb(null, tempDir);
+    },
+    filename: (_req, file, cb) => {
+      const extMatch = /\.([a-z0-9]+)$/i.exec(file.originalname || '');
+      const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '.bin';
+      cb(null, `font-upload-${crypto.randomUUID()}${ext}`);
+    },
+  }),
   limits: {
     fileSize: 150 * 1024 * 1024, // 150MB max for large font ZIP archives (individual fonts capped at 30MB in FontService)
     files: 250,

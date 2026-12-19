@@ -1,5 +1,11 @@
 import { Application, type Container, Rectangle } from 'pixi.js';
 
+export interface RendererManagerCallbacks {
+  onAfterResize?: () => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+}
+
 export class RendererManager {
   private app: Application | null = null;
   private hostElement: HTMLElement | null = null;
@@ -7,11 +13,42 @@ export class RendererManager {
   private rafId: number | null = null;
   private renderPending = false;
   private onAfterResizeCallback: (() => void) | null = null;
+  private onContextLostCallback: (() => void) | null = null;
+  private onContextRestoredCallback: (() => void) | null = null;
+  private contextLost = false;
   private destroyed = false;
 
-  public async init(hostElement: HTMLElement, onAfterResize?: () => void): Promise<Application> {
+  private readonly handleWebGLContextLost = (event: Event): void => {
+    event.preventDefault();
+    if (this.destroyed) return;
+    this.contextLost = true;
+    console.warn('[TypeBubbleX] WebGL context lost on PixiJS canvas; waiting for restoration.');
+    this.onContextLostCallback?.();
+  };
+
+  private readonly handleWebGLContextRestored = (): void => {
+    if (this.destroyed) return;
+    this.contextLost = false;
+    console.info('[TypeBubbleX] WebGL context restored on PixiJS canvas.');
+    this.onContextRestoredCallback?.();
+    this.requestRender();
+  };
+
+  public async init(
+    hostElement: HTMLElement,
+    callbacksOrResize?: (() => void) | RendererManagerCallbacks
+  ): Promise<Application> {
     this.hostElement = hostElement;
-    this.onAfterResizeCallback = onAfterResize ?? null;
+    if (typeof callbacksOrResize === 'function') {
+      this.onAfterResizeCallback = callbacksOrResize;
+      this.onContextLostCallback = null;
+      this.onContextRestoredCallback = null;
+    } else {
+      this.onAfterResizeCallback = callbacksOrResize?.onAfterResize ?? null;
+      this.onContextLostCallback = callbacksOrResize?.onContextLost ?? null;
+      this.onContextRestoredCallback = callbacksOrResize?.onContextRestored ?? null;
+    }
+    this.contextLost = false;
     this.destroyed = false;
 
     const app = new Application();
@@ -38,10 +75,12 @@ export class RendererManager {
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.touchAction = 'none';
+    canvas.addEventListener('webglcontextlost', this.handleWebGLContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.handleWebGLContextRestored, false);
     hostElement.appendChild(canvas);
 
     this.resizeObserver = new ResizeObserver(() => {
-      if (!this.app || !this.hostElement) return;
+      if (!this.app || !this.hostElement || this.contextLost) return;
       if (this.hostElement.clientWidth <= 0 || this.hostElement.clientHeight <= 0) return;
       this.app.resize();
       this.onAfterResizeCallback?.();
@@ -52,6 +91,10 @@ export class RendererManager {
     this.app = app;
     this.requestRender();
     return app;
+  }
+
+  public isContextLost(): boolean {
+    return this.contextLost;
   }
 
   public getApp(): Application | null {
@@ -67,26 +110,34 @@ export class RendererManager {
   }
 
   public requestRender(): void {
-    if (!this.app || this.destroyed) return;
+    if (!this.app || this.destroyed || this.contextLost) return;
     if (this.renderPending) return;
     this.renderPending = true;
     this.rafId = window.requestAnimationFrame(() => {
       this.renderPending = false;
       this.rafId = null;
-      if (this.app && !this.destroyed) {
-        this.app.renderer.render(this.app.stage);
+      if (this.app && !this.destroyed && !this.contextLost) {
+        try {
+          this.app.renderer.render(this.app.stage);
+        } catch (err) {
+          console.warn('[TypeBubbleX] PixiJS render frame failed:', err);
+        }
       }
     });
   }
 
   public renderImmediate(): void {
-    if (!this.app || this.destroyed) return;
+    if (!this.app || this.destroyed || this.contextLost) return;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
       this.renderPending = false;
     }
-    this.app.renderer.render(this.app.stage);
+    try {
+      this.app.renderer.render(this.app.stage);
+    } catch (err) {
+      console.warn('[TypeBubbleX] PixiJS immediate render failed:', err);
+    }
   }
 
   public async exportContainerToBlob(
@@ -103,6 +154,9 @@ export class RendererManager {
   ): Promise<Blob> {
     if (!this.app) {
       throw new Error('PixiJS renderer is not initialized.');
+    }
+    if (this.contextLost) {
+      throw new Error('WebGL rendering context is temporarily unavailable. Recover the canvas and retry.');
     }
 
     const srcW = Math.max(1, Math.round(width));
@@ -158,6 +212,7 @@ export class RendererManager {
 
   public destroy(): void {
     this.destroyed = true;
+    this.contextLost = false;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -169,6 +224,8 @@ export class RendererManager {
     }
     if (this.app) {
       const canvas = this.app.canvas;
+      canvas.removeEventListener('webglcontextlost', this.handleWebGLContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', this.handleWebGLContextRestored, false);
       if (canvas.parentElement) {
         canvas.parentElement.removeChild(canvas);
       }

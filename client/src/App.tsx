@@ -255,6 +255,15 @@ export default function App() {
     void loadFonts();
   }, [loadProjects, loadSettings, loadFonts]);
 
+  // Guard against silent unhandled promise rejections destabilizing the UI
+  useEffect(() => {
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      console.error('[TypeBubbleX] Unhandled promise rejection:', event.reason);
+    };
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+  }, []);
+
   // Hydrate deep-link route or normalize legacy #/dashboard -> #/works on startup
   useEffect(() => {
     if (hydratedInitialRouteRef.current) return;
@@ -485,7 +494,7 @@ export default function App() {
     setActiveChapterMode('pages');
     setActivePageId(null);
     setReturnContext(null);
-    await Promise.all([loadProjects(), loadSettings()]);
+    await Promise.all([loadProjects(), loadSettings(), loadFonts()]);
   };
 
   const navigateToSecondarySection = useCallback(

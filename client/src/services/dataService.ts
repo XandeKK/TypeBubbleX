@@ -23,6 +23,8 @@ import type {
   FontEntity,
   FontImportReport,
   FontListPayload,
+  FontPagePayload,
+  FontPageQuery,
   FontUsageReport,
   UpdateFontInput,
 } from '../../../shared/types/font.ts';
@@ -324,6 +326,8 @@ export interface IDataService {
   };
   fonts: {
     list: () => Promise<FontListPayload>;
+    listPage: (query?: FontPageQuery) => Promise<FontPagePayload>;
+    getByIds: (fontIds: string[]) => Promise<{ fonts: FontEntity[] }>;
     importFiles: (
       files: File[],
       optionsOrCategory?: string | null | ImportFontsOptions
@@ -333,7 +337,7 @@ export interface IDataService {
     update: (fontId: string, input: UpdateFontInput) => Promise<FontEntity>;
     delete: (fontId: string) => Promise<{ deletedId: string }>;
     createCategory: (name: string) => Promise<FontCategoryEntity>;
-    deleteCategory: (categoryId: string) => Promise<{ deletedId: string }>;
+    deleteCategory: (categoryId: string) => Promise< { deletedId: string }>;
   };
   phase5: {
     getProvidersStatus: () => Promise<Phase5ProvidersStatus>;

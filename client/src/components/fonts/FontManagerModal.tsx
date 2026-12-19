@@ -1,9 +1,11 @@
 import { X } from 'lucide-react';
+import { ErrorBoundary } from '../ui/ErrorBoundary.tsx';
 import { FontManagerView, type AppliedFontSelection } from './FontManagerView.tsx';
 
 interface FontManagerModalProps {
   open: boolean;
   onClose: () => void;
+  selectedFontFamily?: string;
   onApplyFontFamily?: (familyName: string) => void;
   onApplyFontSelection?: (selection: AppliedFontSelection) => void;
 }
@@ -11,6 +13,7 @@ interface FontManagerModalProps {
 export function FontManagerModal({
   open,
   onClose,
+  selectedFontFamily,
   onApplyFontFamily,
   onApplyFontSelection,
 }: FontManagerModalProps) {
@@ -34,23 +37,26 @@ export function FontManagerModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
-          <FontManagerView
-            compact
-            onSelectFontFamily={(family) => {
-              onApplyFontFamily?.(family);
-              if (!onApplyFontSelection) {
+          <ErrorBoundary sectionLabel="Font Manager">
+            <FontManagerView
+              compact
+              selectedFontFamily={selectedFontFamily}
+              onSelectFontFamily={(family) => {
+                onApplyFontFamily?.(family);
+                if (!onApplyFontSelection) {
+                  onClose();
+                }
+              }}
+              onSelectFont={(selection) => {
+                if (onApplyFontSelection) {
+                  onApplyFontSelection(selection);
+                } else {
+                  onApplyFontFamily?.(selection.fontFamily);
+                }
                 onClose();
-              }
-            }}
-            onSelectFont={(selection) => {
-              if (onApplyFontSelection) {
-                onApplyFontSelection(selection);
-              } else {
-                onApplyFontFamily?.(selection.fontFamily);
-              }
-              onClose();
-            }}
-          />
+              }}
+            />
+          </ErrorBoundary>
         </div>
       </div>
     </div>

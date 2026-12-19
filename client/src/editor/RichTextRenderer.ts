@@ -1020,6 +1020,13 @@ export interface BuiltGlyphLayout {
 
 function buildFontString(layer: TextLayer): string {
   const resolved = fontRegistry.resolveTextLayerFont(layer);
+  if (
+    resolved.status === 'installed' &&
+    resolved.matchedVariant &&
+    !fontRegistry.isLoaded(resolved.matchedVariant.family_name)
+  ) {
+    void fontRegistry.ensureFontLoaded(resolved.matchedVariant, { purpose: 'active' });
+  }
   const safeFamily = resolved.cssFamily.replace(/"/g, '');
   return `${resolved.cssStyle} ${resolved.cssWeight} ${Math.max(8, layer.fontSize)}px "${safeFamily}", "DM Sans", sans-serif`;
 }

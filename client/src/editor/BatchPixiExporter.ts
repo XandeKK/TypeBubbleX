@@ -114,8 +114,8 @@ export class BatchPixiExporter {
     const doc = new EditorDocument(docData);
     const data = doc.getData();
 
-    // Ensure all registered custom font variants are loaded before text rasterization
-    await fontRegistry.waitForAllLoaded();
+    // Load ONLY the custom font variants referenced by this page before text rasterization
+    await fontRegistry.ensureDocumentFontsLoaded(data);
     if (typeof document !== 'undefined' && document.fonts) {
       await document.fonts.ready;
     }

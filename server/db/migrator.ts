@@ -17,6 +17,7 @@ import { migration016FontFamilyMetadata } from './migrations/016_font_family_met
 import { migration017CleaningWorkflowImprovements } from './migrations/017_cleaning_workflow_improvements.ts';
 import { migration018RfdetrBubbleRegionsMetadata } from './migrations/018_rfdetr_bubble_regions_metadata.ts';
 import { migration019DefaultCleaningMaskExpansion8px } from './migrations/019_default_cleaning_mask_expansion_8px.ts';
+import { migration020FontManagerScalabilityIndexes } from './migrations/020_font_manager_scalability_indexes.ts';
 
 type ExtendedMigration = Migration & { disableForeignKeys?: boolean };
 
@@ -39,6 +40,7 @@ const MIGRATIONS: ExtendedMigration[] = [
   migration017CleaningWorkflowImprovements,
   migration018RfdetrBubbleRegionsMetadata,
   migration019DefaultCleaningMaskExpansion8px,
+  migration020FontManagerScalabilityIndexes,
 ];
 
 export interface MigrationRunResult {

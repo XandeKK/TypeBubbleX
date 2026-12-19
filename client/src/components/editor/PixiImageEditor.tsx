@@ -1,4 +1,4 @@
-import { AlertTriangle, Brush, Check, Eye, Type, X } from 'lucide-react';
+import { AlertTriangle, Brush, Check, Eye, RotateCcw, Type, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageStatus } from '../../../../shared/constants/domain.ts';
 import type {
@@ -66,6 +66,7 @@ const FALLBACK_SNAPSHOT: EditorEngineSnapshot = {
   dirty: false,
   cachedTextures: 0,
   originalImagePreview: false,
+  webglContextLost: false,
 };
 
 export function PixiImageEditor({
@@ -112,8 +113,9 @@ export function PixiImageEditor({
   const engineRef = useRef<EditorEngine | null>(null);
   engineRef.current = engine;
 
-  // Ensure custom font library is registered whenever the editor opens
+  // Ensure custom font library metadata is available when the editor opens (skip redundant full fetches)
   useEffect(() => {
+    if (fontRegistry.isLibraryLoaded()) return;
     void dataService.fonts
       .list()
       .then((payload) => {
@@ -805,6 +807,37 @@ export function PixiImageEditor({
             className="absolute right-0 bottom-0 overflow-hidden focus:outline-none"
           />
 
+          {/* WebGL Context Lost Recovery Overlay */}
+          {snapshot.webglContextLost && engine ? (
+            <div
+              data-testid="webgl-context-lost-banner"
+              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#0B0D11]/85 p-6"
+            >
+              <div className="w-full max-w-md rounded-lg border border-[#F59E0B]/40 bg-[#12161D] p-5 text-[#E6EDF3] shadow-2xl">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#F59E0B]" />
+                  <div className="space-y-2">
+                    <div className="text-sm font-semibold">
+                      Graphics context was temporarily interrupted
+                    </div>
+                    <p className="text-xs leading-relaxed text-[#9AA5B4]">
+                      Your page document and layers are preserved in memory. Click below to restore
+                      the canvas renderer without losing your work.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void engine.recoverRenderer()}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#3B82F6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563EB]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Recover Canvas
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {/* Original Image Preview status strip above canvas */}
           {snapshot.originalImagePreview && engine ? (
             <div
@@ -935,6 +968,12 @@ export function PixiImageEditor({
       <FontManagerModal
         open={fontModalOpen}
         onClose={() => setFontModalOpen(false)}
+        selectedFontFamily={(() => {
+          const firstText = snapshot.selectedIds
+            .map((id) => snapshot.document.layers.find((l) => l.id === id))
+            .find((l): l is TextLayer => Boolean(l && l.type === 'text'));
+          return firstText?.fontFamily;
+        })()}
         onApplyFontSelection={(selection) => {
           if (!engine) return;
           const textIds = snapshot.selectedIds.filter(

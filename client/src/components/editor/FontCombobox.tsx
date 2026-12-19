@@ -1,5 +1,14 @@
 import { AlertTriangle, ChevronDown, Search, Star } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type { FontEntity } from '../../../../shared/types/font.ts';
 import {
@@ -11,7 +20,7 @@ import {
   type FontFamilyGroup,
   type ResolvedTextFont,
 } from '../../../../shared/utils/fontFamilies.ts';
-import { SYSTEM_FONT_FAMILIES } from '../../editor/FontRegistry.ts';
+import { fontRegistry, SYSTEM_FONT_FAMILIES } from '../../editor/FontRegistry.ts';
 
 export interface FontComboboxSelection {
   fontFamily: string;
@@ -45,6 +54,86 @@ interface FontComboboxProps {
 
 const DROPDOWN_MAX_HEIGHT = 280;
 const DROPDOWN_MIN_WIDTH = 240;
+const OPTION_ROW_HEIGHT = 44;
+const OVERSCAN_ROWS = 5;
+
+const VirtualFontOptionRow = memo(function VirtualFontOptionRow({
+  option,
+  index,
+  isSelected,
+  isHighlighted,
+  onHover,
+  onCommit,
+}: {
+  option: FontComboboxOption;
+  index: number;
+  isSelected: boolean;
+  isHighlighted: boolean;
+  onHover: (idx: number) => void;
+  onCommit: (option: FontComboboxOption) => void;
+}) {
+  // Subscribe ONLY to this individual option's FontFace load state
+  const subscribeFace = useCallback(
+    (cb: () => void) =>
+      option.isCustom ? fontRegistry.subscribeFace(option.previewCssFamily, cb) : () => {},
+    [option.isCustom, option.previewCssFamily]
+  );
+  const getLoadState = useCallback(
+    () => (option.isCustom ? fontRegistry.getFaceLoadState(option.previewCssFamily) : 'loaded'),
+    [option.isCustom, option.previewCssFamily]
+  );
+  const loadState = useSyncExternalStore(subscribeFace, getLoadState);
+
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={isSelected}
+      data-option-index={index}
+      onMouseEnter={() => onHover(index)}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        onCommit(option);
+      }}
+      style={{
+        position: 'absolute',
+        top: `${index * OPTION_ROW_HEIGHT}px`,
+        left: 0,
+        right: 0,
+        height: `${OPTION_ROW_HEIGHT}px`,
+      }}
+      className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
+        isHighlighted
+          ? 'bg-[#1D2430] text-[#E6EDF3]'
+          : isSelected
+            ? 'bg-[#3B82F6]/12 text-[#E6EDF3]'
+            : 'text-[#E6EDF3] hover:bg-[#171C25]'
+      }`}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          {option.isFavorite ? (
+            <Star className="h-3 w-3 shrink-0 text-[#F59E0B]" fill="currentColor" />
+          ) : null}
+          <span
+            className="truncate text-xs font-medium"
+            style={
+              loadState === 'loaded'
+                ? { fontFamily: `"${option.previewCssFamily}", "DM Sans", sans-serif` }
+                : undefined
+            }
+          >
+            {option.displayLabel}
+          </span>
+        </div>
+        <div className="truncate text-[10px] text-[#9AA5B4]">{option.subtitle}</div>
+      </div>
+      {isSelected ? (
+        <span className="shrink-0 text-[10px] font-medium text-[#60A5FA]">Active</span>
+      ) : null}
+    </button>
+  );
+});
 
 export function FontCombobox({
   currentFontFamily,
@@ -61,6 +150,7 @@ export function FontCombobox({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
   const [dropdownPos, setDropdownPos] = useState<ComputedFloatingPosition | null>(null);
 
   const currentDisplayValue =
@@ -135,7 +225,43 @@ export function FontCombobox({
 
   useEffect(() => {
     setHighlightedIndex(0);
+    setScrollTop(0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
   }, [query, open]);
+
+  // Compute virtualized slice (renders only ~14-18 DOM rows even for 3,570+ fonts)
+  const visibleViewportHeight = dropdownPos ? dropdownPos.maxHeight : DROPDOWN_MAX_HEIGHT;
+  const totalListHeight = filteredOptions.length * OPTION_ROW_HEIGHT;
+  const startIndex = Math.max(0, Math.floor(scrollTop / OPTION_ROW_HEIGHT) - OVERSCAN_ROWS);
+  const visibleCount = Math.ceil(visibleViewportHeight / OPTION_ROW_HEIGHT) + OVERSCAN_ROWS * 2;
+  const endIndex = Math.min(filteredOptions.length, startIndex + visibleCount);
+
+  const visibleSlice = useMemo(
+    () => filteredOptions.slice(startIndex, endIndex),
+    [filteredOptions, startIndex, endIndex]
+  );
+
+  // Lazily load FontFace previews ONLY for options currently inside the visible dropdown window
+  useEffect(() => {
+    if (!open || visibleSlice.length === 0) return;
+    const timer = window.setTimeout(() => {
+      for (const option of visibleSlice) {
+        if (option.isCustom && option.matchedVariant) {
+          void fontRegistry.ensureFontLoaded(option.matchedVariant, { purpose: 'preview' });
+        }
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, visibleSlice]);
+
+  // Cancel queued preview loads when dropdown closes
+  useEffect(() => {
+    if (!open) {
+      fontRegistry.cancelQueuedPreviews();
+    }
+  }, [open]);
 
   const updateDropdownPosition = useCallback(() => {
     const trigger = triggerRef.current ?? containerRef.current;
@@ -144,10 +270,7 @@ export function FontCombobox({
     const estimatedContentHeight =
       filteredOptions.length === 0
         ? 84
-        : Math.min(DROPDOWN_MAX_HEIGHT, Math.max(96, filteredOptions.length * 42 + 12));
-    const measuredHeight = listRef.current
-      ? Math.min(DROPDOWN_MAX_HEIGHT, listRef.current.scrollHeight + 4)
-      : estimatedContentHeight;
+        : Math.min(DROPDOWN_MAX_HEIGHT, Math.max(96, filteredOptions.length * OPTION_ROW_HEIGHT + 12));
 
     const nextPos = computeFloatingPopoverPosition(
       {
@@ -161,7 +284,7 @@ export function FontCombobox({
       { width: window.innerWidth, height: window.innerHeight },
       {
         width: Math.max(rect.width, DROPDOWN_MIN_WIDTH),
-        preferredHeight: measuredHeight,
+        preferredHeight: estimatedContentHeight,
         maxHeight: DROPDOWN_MAX_HEIGHT,
         preferredPlacement: 'bottom-start',
         gap: 4,
@@ -200,41 +323,49 @@ export function FontCombobox({
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [open]);
 
-  // Keep highlighted option visible when navigating via keyboard
+  // Keep highlighted option visible in virtualized container when navigating via keyboard
   useEffect(() => {
     if (!open || !listRef.current) return;
-    const activeEl = listRef.current.querySelector<HTMLElement>(
-      `[data-option-index="${highlightedIndex}"]`
-    );
-    activeEl?.scrollIntoView({ block: 'nearest' });
+    const listEl = listRef.current;
+    const itemTop = highlightedIndex * OPTION_ROW_HEIGHT;
+    const itemBottom = itemTop + OPTION_ROW_HEIGHT;
+    if (itemTop < listEl.scrollTop) {
+      listEl.scrollTop = itemTop;
+      setScrollTop(itemTop);
+    } else if (itemBottom > listEl.scrollTop + listEl.clientHeight) {
+      const nextScroll = Math.max(0, itemBottom - listEl.clientHeight);
+      listEl.scrollTop = nextScroll;
+      setScrollTop(nextScroll);
+    }
   }, [highlightedIndex, open]);
 
-  const commitOption = (option: FontComboboxOption) => {
-    // If the user explicitly typed a specific variant name (e.g. "Medium" or "Bold Italic"),
-    // prefer that matching variant inside the family; otherwise apply the family default cleanly.
-    let pickedVariant: FontEntity | undefined = undefined;
-    const q = query.trim().toLowerCase();
-    if (option.group && q) {
-      const exactVariant = option.group.variants.find((v) =>
-        getVariantDisplayLabel(v).toLowerCase().includes(q)
-      );
-      if (exactVariant && !option.group.familyName.toLowerCase().includes(q)) {
-        pickedVariant = exactVariant;
+  const commitOption = useCallback(
+    (option: FontComboboxOption) => {
+      let pickedVariant: FontEntity | undefined = undefined;
+      const q = query.trim().toLowerCase();
+      if (option.group && q) {
+        const exactVariant = option.group.variants.find((v) =>
+          getVariantDisplayLabel(v).toLowerCase().includes(q)
+        );
+        if (exactVariant && !option.group.familyName.toLowerCase().includes(q)) {
+          pickedVariant = exactVariant;
+        }
       }
-    }
 
-    onSelect({
-      fontFamily: option.fontFamily,
-      fontDisplayName: option.displayLabel,
-      fontVariantId: pickedVariant?.id,
-      isCustom: option.isCustom,
-      group: option.group,
-      matchedVariant: pickedVariant,
-    });
-    setOpen(false);
-    setQuery('');
-    inputRef.current?.blur();
-  };
+      onSelect({
+        fontFamily: option.fontFamily,
+        fontDisplayName: option.displayLabel,
+        fontVariantId: pickedVariant?.id,
+        isCustom: option.isCustom,
+        group: option.group,
+        matchedVariant: pickedVariant,
+      });
+      setOpen(false);
+      setQuery('');
+      inputRef.current?.blur();
+    },
+    [query, onSelect]
+  );
 
   const dropdownPortal =
     open && typeof document !== 'undefined'
@@ -243,6 +374,7 @@ export function FontCombobox({
             ref={listRef}
             role="listbox"
             data-testid="floating-font-dropdown"
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
             style={{
               position: 'fixed',
               top: dropdownPos ? `${dropdownPos.top}px` : '-9999px',
@@ -272,56 +404,28 @@ export function FontCombobox({
                 </button>
               </div>
             ) : (
-              filteredOptions.map((option, idx) => {
-                const isSelected =
-                  (option.isCustom && resolved.familyGroup?.familyKey === option.group?.familyKey) ||
-                  (!option.isCustom &&
-                    resolved.status === 'system' &&
-                    resolved.cssFamily.toLowerCase() === option.fontFamily.toLowerCase());
-                const isHighlighted = idx === highlightedIndex;
-
-                return (
-                  <button
-                    key={option.key}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    data-option-index={idx}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      commitOption(option);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
-                      isHighlighted
-                        ? 'bg-[#1D2430] text-[#E6EDF3]'
-                        : isSelected
-                          ? 'bg-[#3B82F6]/12 text-[#E6EDF3]'
-                          : 'text-[#E6EDF3] hover:bg-[#171C25]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        {option.isFavorite ? (
-                          <Star className="h-3 w-3 shrink-0 text-[#F59E0B]" fill="currentColor" />
-                        ) : null}
-                        <span
-                          className="truncate text-xs font-medium"
-                          style={{
-                            fontFamily: `"${option.previewCssFamily}", "DM Sans", sans-serif`,
-                          }}
-                        >
-                          {option.displayLabel}
-                        </span>
-                      </div>
-                      <div className="truncate text-[10px] text-[#9AA5B4]">{option.subtitle}</div>
-                    </div>
-                    {isSelected ? (
-                      <span className="shrink-0 text-[10px] font-medium text-[#60A5FA]">Active</span>
-                    ) : null}
-                  </button>
-                );
-              })
+              <div style={{ position: 'relative', height: `${totalListHeight}px`, width: '100%' }}>
+                {visibleSlice.map((option, offset) => {
+                  const idx = startIndex + offset;
+                  const isSelected =
+                    (option.isCustom &&
+                      resolved.familyGroup?.familyKey === option.group?.familyKey) ||
+                    (!option.isCustom &&
+                      resolved.status === 'system' &&
+                      resolved.cssFamily.toLowerCase() === option.fontFamily.toLowerCase());
+                  return (
+                    <VirtualFontOptionRow
+                      key={option.key}
+                      option={option}
+                      index={idx}
+                      isSelected={isSelected}
+                      isHighlighted={idx === highlightedIndex}
+                      onHover={setHighlightedIndex}
+                      onCommit={commitOption}
+                    />
+                  );
+                })}
+              </div>
             )}
           </div>,
           document.body
@@ -345,7 +449,7 @@ export function FontCombobox({
           aria-autocomplete="list"
           aria-label="Search or select font family"
           value={open ? query : currentDisplayValue}
-          placeholder={open ? `Search ${allOptions.length} fonts...` : 'Select font...'}
+          placeholder={open ? `Search ${allOptions.length.toLocaleString()} fonts...` : 'Select font...'}
           onFocus={() => {
             setOpen(true);
             setQuery('');

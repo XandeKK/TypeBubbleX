@@ -80,6 +80,7 @@ export interface EditorEngineSnapshot {
   dirty: boolean;
   cachedTextures: number;
   originalImagePreview: boolean;
+  webglContextLost: boolean;
 }
 
 export interface EditorEngineCallbacks {
@@ -116,6 +117,10 @@ export class EditorEngine implements InputEngineHost {
   private cursorEmitRafId: number | null = null;
   private listeners = new Set<() => void>();
   private unsubFonts: (() => void) | null = null;
+  private unsubActiveFontLoads: (() => void) | null = null;
+  private readonly fontPinOwnerId = `editor:${crypto.randomUUID()}`;
+  private lastKnownLibraryCount = -1;
+  private webglContextLost = false;
 
   private brushSettings: BrushSettings = {
     size: 42,
@@ -164,19 +169,93 @@ export class EditorEngine implements InputEngineHost {
     this.scene.resetPerformanceMetrics();
   }
 
+  private isHostVisible(): boolean {
+    return Boolean(
+      this.hostElement && this.hostElement.clientWidth > 0 && this.hostElement.clientHeight > 0
+    );
+  }
+
+  private syncDocumentFontPins(): void {
+    if (this.destroyed) return;
+    void fontRegistry.ensureDocumentFontsLoaded(this.document.getData(), this.fontPinOwnerId);
+  }
+
   public async mount(hostElement: HTMLElement): Promise<void> {
     this.hostElement = hostElement;
-    const app = await this.renderer.init(hostElement, () => {
-      this.syncAndRender(false);
+    const app = await this.renderer.init(hostElement, {
+      onAfterResize: () => {
+        this.syncAndRender(false);
+      },
+      onContextLost: () => {
+        this.webglContextLost = true;
+        this.emitChange();
+      },
+      onContextRestored: () => {
+        this.webglContextLost = false;
+        this.syncAndRender(false);
+      },
     });
     this.scene.attachToStage(app.stage);
     this.input.attach(hostElement);
+    let lastFontsRef = fontRegistry.getFonts();
+
+    // Re-resolve & pin document fonts when library metadata changes (e.g., startup sync, import, delete)
     this.unsubFonts = fontRegistry.subscribe(() => {
-      this.syncAndRender(false);
+      if (this.destroyed) return;
+      const nextFontsRef = fontRegistry.getFonts();
+      if (nextFontsRef !== lastFontsRef) {
+        lastFontsRef = nextFontsRef;
+        this.lastKnownLibraryCount = nextFontsRef.length;
+        this.syncDocumentFontPins();
+        if (this.isHostVisible()) {
+          this.syncAndRender(false);
+        }
+      }
     });
+
+    // Re-render ONLY when an active font referenced by the current document finishes loading
+    this.unsubActiveFontLoads = fontRegistry.subscribeActiveFontLoads((loadedCssFamilies) => {
+      if (this.destroyed || !this.isHostVisible()) return;
+      const docFamilies = fontRegistry.getDocumentCssFamilies(this.document.getData());
+      for (const cssName of loadedCssFamilies) {
+        if (docFamilies.has(cssName)) {
+          this.syncAndRender(false);
+          return;
+        }
+      }
+    });
+
     this.initialized = true;
+    this.webglContextLost = false;
     this.fitToScreen();
     this.preloadDocumentAssets();
+    this.syncDocumentFontPins();
+    this.syncAndRender(false);
+    this.emitChange();
+  }
+
+  public async recoverRenderer(): Promise<void> {
+    if (this.destroyed || !this.hostElement) return;
+    const host = this.hostElement;
+    this.scene.destroy();
+    this.renderer.destroy();
+    const app = await this.renderer.init(host, {
+      onAfterResize: () => {
+        this.syncAndRender(false);
+      },
+      onContextLost: () => {
+        this.webglContextLost = true;
+        this.emitChange();
+      },
+      onContextRestored: () => {
+        this.webglContextLost = false;
+        this.syncAndRender(false);
+      },
+    });
+    this.scene.attachToStage(app.stage);
+    this.webglContextLost = false;
+    this.preloadDocumentAssets();
+    this.syncDocumentFontPins();
     this.syncAndRender(false);
     this.emitChange();
   }
@@ -194,6 +273,9 @@ export class EditorEngine implements InputEngineHost {
     }
     this.unsubFonts?.();
     this.unsubFonts = null;
+    this.unsubActiveFontLoads?.();
+    this.unsubActiveFontLoads = null;
+    fontRegistry.clearPinnedSet(this.fontPinOwnerId);
     this.input.detach();
     this.scene.destroy();
     this.renderer.destroy();
@@ -202,6 +284,7 @@ export class EditorEngine implements InputEngineHost {
     this.listeners.clear();
     this.hostElement = null;
     this.initialized = false;
+    this.webglContextLost = false;
   }
 
   public subscribe = (listener: () => void): (() => void) => {
@@ -244,6 +327,7 @@ export class EditorEngine implements InputEngineHost {
       dirty: this.dirty,
       cachedTextures: this.assetManager.getStats().cachedTextures,
       originalImagePreview: this.originalImagePreview,
+      webglContextLost: this.webglContextLost,
     };
   }
 
@@ -302,6 +386,7 @@ export class EditorEngine implements InputEngineHost {
     this.dirty = false;
     this.assetManager.pruneUnused(this.document.getReferencedAssetIds());
     this.preloadDocumentAssets();
+    this.syncDocumentFontPins();
     this.fitToScreen();
     this.syncAndRender(false);
     this.emitChange();
@@ -1402,6 +1487,14 @@ export class EditorEngine implements InputEngineHost {
     mergeKey?: string
   ): void {
     this.layers.updateLayerProperties(layerIds, patch, label, mergeKey);
+    if (
+      'fontFamily' in patch ||
+      'fontVariantId' in patch ||
+      'fontWeight' in patch ||
+      'italic' in patch
+    ) {
+      this.syncDocumentFontPins();
+    }
     this.syncAndRender(true);
   }
 
@@ -1571,6 +1664,7 @@ export class EditorEngine implements InputEngineHost {
     }
   ): Promise<Blob> {
     const doc = this.document.getData();
+    await fontRegistry.ensureDocumentFontsLoaded(doc, this.fontPinOwnerId);
     const allowTransparent = mimeType !== 'image/jpeg' && Boolean(options?.transparentBackground);
     this.scene.syncDocument(
       this.document,
